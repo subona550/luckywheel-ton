@@ -162,6 +162,31 @@ textarea,
   to { opacity: 1; transform: translateY(0); }
 }
 
+/* ==================== SKELETON SHIMMER LOADER ==================== */
+.skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.skeleton-row {
+  height: 48px;
+  border-radius: 12px;
+  background: linear-gradient(
+    90deg,
+    rgba(30, 41, 59, 0.45) 25%,
+    rgba(51, 65, 85, 0.72) 50%,
+    rgba(30, 41, 59, 0.45) 75%
+  );
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.35s infinite linear;
+}
+
+@keyframes skeletonShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 /* ==================== LUMINOUS BALANCE CARD ==================== */
 .balance-card {
   background: linear-gradient(135deg, #2563eb 0%, #6366f1 50%, #0ea5e9 100%);
@@ -254,6 +279,12 @@ textarea,
   color: #f8fafc;
 }
 
+.title-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
 .grid-2 {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -289,39 +320,17 @@ textarea,
   font-weight: 600;
 }
 
-/* Announcement Ticker */
+/* ==================== MODERN NOTICE BANNER ==================== */
 .notice-box {
-  background: linear-gradient(90deg, rgba(16, 185, 129, 0.12), rgba(56, 189, 248, 0.12));
-  border: 1px solid rgba(56, 189, 248, 0.3);
-  color: #bae6fd;
-  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+  color: #cbd5e1;
+  padding: 11px 12px;
   border-radius: 14px;
   font-size: 12px;
   margin-bottom: 14px;
   line-height: 1.5;
-  overflow: hidden;
-  backdrop-filter: blur(10px);
-}
-
-.notice-marquee-wrap {
-  overflow: hidden;
-  white-space: nowrap;
-  width: 100%;
-}
-
-.notice-marquee-track {
-  display: inline-block;
-  padding-left: 100%;
-  animation: noticeTicker 18s linear infinite;
-}
-
-.notice-marquee-wrap:hover .notice-marquee-track {
-  animation-play-state: paused;
-}
-
-@keyframes noticeTicker {
-  0% { transform: translateX(0); }
-  100% { transform: translateX(-100%); }
+  backdrop-filter: blur(12px);
 }
 
 /* ==================== BUTTONS ==================== */
@@ -337,7 +346,7 @@ textarea,
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 7px;
   text-decoration: none;
 }
 
@@ -518,9 +527,10 @@ textarea,
   background: rgba(7, 12, 24, 0.72);
   border: 1px solid var(--card-border);
   border-radius: 13px;
-  padding: 10px 14px;
+  padding: 10px 12px;
   margin-bottom: 18px;
-  font-size: 13px;
+  font-size: 12.5px;
+  gap: 8px;
 }
 
 .wheel-stage {
@@ -630,9 +640,7 @@ textarea,
 .lb-hero h2 {
   font-size: 18px;
   font-weight: 800;
-  background: linear-gradient(90deg, #fde047, #38bdf8, #c084fc);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
+  color: #f8fafc;
 }
 
 .lb-hero p {
@@ -707,8 +715,7 @@ textarea,
 }
 
 .podium-crown {
-  font-size: 20px;
-  margin-bottom: 4px;
+  margin-bottom: 5px;
   line-height: 1;
 }
 

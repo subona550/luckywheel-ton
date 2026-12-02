@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <title>Lucky Spin - 𝗟𝗨𝗖𝗞𝗬𝗪𝗛𝗘𝗘𝗟 𝗧𝗢𝗡</title>
+  <title>Lucky Spin - LuckyWheel TON</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -14,7 +14,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=3.0" />
+  <link rel="stylesheet" href="style.css?v=3.2" />
 </head>
 <body>
 
@@ -22,7 +22,7 @@
     <div class="user-info">
       <div class="avatar" id="userAvatar">U</div>
       <div>
-        <div class="user-name" id="userName">Loading...</div>
+        <div class="user-name" id="userName">Connecting...</div>
         <div class="user-id" id="userId">ID: ------</div>
       </div>
     </div>
@@ -43,7 +43,7 @@
   <main class="container">
     <div class="spin-hero-card">
       <div class="spin-stats-row">
-        <span>Your Spins: <strong style="color:#fde047;">🎡 <span id="spinPageSpins">0</span></strong></span>
+        <span>Spins: <strong style="color:#fde047;"><span id="spinPageSpins">0</span></strong></span>
         <span>Balance: <strong style="color:#7dd3fc;"><span id="spinPageTon">0.0000</span> TON</strong></span>
       </div>
 
@@ -64,19 +64,25 @@
       </button>
 
       <a href="index.html" id="btnNeedSpins" class="btn btn-outline" style="margin-top:10px; display:none;">
-        ⚡ Get Free Spins on Home
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
+        <span>Get Free Spins on Home</span>
       </a>
     </div>
 
     <div class="card">
       <div class="section-title">
-        <span>🕒 Recent Spin Results</span>
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>Recent Spin Results</span>
+        </span>
         <span style="font-size:11px; color:var(--text-muted);">Last 10 Spins</span>
       </div>
       <div id="recentSpinsList">
-        <p style="font-size:12px; color:var(--text-muted); text-align:center; padding:8px 0;">
-          No spins recorded yet. Spin the wheel above to win!
-        </p>
+        <div class="skeleton-list">
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+        </div>
       </div>
     </div>
   </main>
@@ -104,6 +110,6 @@
     </a>
   </nav>
 
-  <script src="app.js?v=3.1"></script>
+  <script src="app.js?v=3.2"></script>
 </body>
 </html>

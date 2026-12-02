@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <title>Withdraw TON - 𝗟𝗨𝗖𝗞𝗬𝗪𝗛𝗘𝗘𝗟 𝗧𝗢𝗡</title>
+  <title>Withdraw TON - LuckyWheel TON</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,7 +15,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=3.0" />
+  <link rel="stylesheet" href="style.css?v=3.2" />
 </head>
 <body>
 
@@ -23,7 +23,7 @@
     <div class="user-info">
       <div class="avatar" id="userAvatar">U</div>
       <div>
-        <div class="user-name" id="userName">Loading...</div>
+        <div class="user-name" id="userName">Connecting...</div>
         <div class="user-id" id="userId">ID: ------</div>
       </div>
     </div>
@@ -44,7 +44,10 @@
   <main class="container">
     <div class="card">
       <div class="section-title">
-        <span>💎 Withdrawable TON Balance</span>
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="11" fill="#0ea5e9"/><path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/></svg>
+          <span>Withdrawable TON Balance</span>
+        </span>
         <span style="color:#7dd3fc; font-weight:700;"><span id="withdrawTon">0.0000</span> TON</span>
       </div>
       <div style="font-size:12px; color:var(--text-muted); display:flex; justify-content:space-between;">
@@ -58,7 +61,10 @@
 
     <div class="card">
       <div class="section-title">
-        <span>💠 TON Wallet Setup</span>
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>
+          <span>TON Wallet Setup</span>
+        </span>
         <span class="wallet-badge" id="activeWalletTypeBadge">Not Set</span>
       </div>
 
@@ -90,7 +96,12 @@
     </div>
 
     <div class="card">
-      <div class="section-title">🚀 Request TON Withdrawal</div>
+      <div class="section-title">
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          <span>Request TON Withdrawal</span>
+        </span>
+      </div>
       <form onsubmit="submitWithdraw(event)">
         <div class="form-group">
           <label>Amount in TON (Minimum <span id="minWithdrawInputLabel">0.05</span> TON)</label>
@@ -105,23 +116,34 @@
     </div>
 
     <div class="card">
-      <div class="section-title">📜 Your Withdrawal History</div>
+      <div class="section-title">
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>Your Withdrawal History</span>
+        </span>
+      </div>
       <div id="withdrawHistoryList">
-        <p style="font-size:12px; color:var(--text-muted); text-align:center; padding:10px 0;">
-          No withdrawal history yet.
-        </p>
+        <div class="skeleton-list">
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+        </div>
       </div>
     </div>
 
     <div class="card">
       <div class="section-title">
-        <span>✅ Verified Community Payouts</span>
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>Verified Community Payouts</span>
+        </span>
         <span style="font-size:11px; color:#34d399; font-weight:700;">Live Proof</span>
       </div>
       <div id="publicPayoutsList">
-        <p style="font-size:12px; color:var(--text-muted); text-align:center; padding:10px 0;">
-          Loading verified payouts...
-        </p>
+        <div class="skeleton-list">
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+          <div class="skeleton-row"></div>
+        </div>
       </div>
     </div>
   </main>
@@ -149,6 +171,6 @@
     </a>
   </nav>
 
-  <script src="app.js?v=3.1"></script>
+  <script src="app.js?v=3.2"></script>
 </body>
 </html>
