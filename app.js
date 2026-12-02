@@ -17,7 +17,6 @@ const db = firebase.database();
 // =========================================================
 // 2. Secure Backend API (Cloudflare Worker)
 // =========================================================
-// এখানে আপনার Cloudflare Worker-এর আসল URL বসান (শেষে "/" দেবেন না)
 const WORKER_URL = "https://security-domen-4cea.mh3755904.workers.dev";
 
 async function callApi(endpoint, body = {}) {
@@ -41,7 +40,7 @@ async function callApi(endpoint, body = {}) {
 // 3. Dynamic Configuration (Synced from Firebase `config`)
 // =========================================================
 const DEFAULT_SPIN_SEGMENTS = [
-  { label: "0.001 TON",  type: "ton",  value: 0.001,  weight: 30, color: "#1d4ed8" },
+  { label: "0.001 TON",  type: "ton",  value: 0.001,  weight: 30, color: "#2563eb" },
   { label: "0.004 TON",  type: "ton",  value: 0.004,  weight: 10, color: "#7c3aed" },
   { label: "+2 Spins",   type: "spin", value: 2,      weight: 18, color: "#059669" },
   { label: "0.002 TON",  type: "ton",  value: 0.002,  weight: 22, color: "#0284c7" },
@@ -80,6 +79,7 @@ const DEFAULT_CONFIG = {
     monetag: 25,
     adsterra: 15
   },
+  customTasks: {},
   spinSegments: DEFAULT_SPIN_SEGMENTS
 };
 
@@ -95,8 +95,8 @@ if (tg) {
   tg.ready();
   tg.expand();
   try {
-    tg.setHeaderColor("#090e1a");
-    tg.setBackgroundColor("#090e1a");
+    tg.setHeaderColor("#080d1a");
+    tg.setBackgroundColor("#080d1a");
   } catch (e) {}
 }
 
@@ -157,10 +157,13 @@ let isFirebaseLoaded = false;
 let isSpinning = false;
 let isWithdrawing = false;
 let isAdsterraRunning = false;
+let runningDynamicTasks = {};
 let currentWheelDeg = 0;
 let activeLeaderboardTab = "ton";
 let cachedLeaderboardUsers = [];
 let cachedPublicPayouts = [];
+let firebaseRootTasks = [];
+let cachedMergedTasks = [];
 let adsgramController = null;
 let loadedMonetagZone = "";
 let loadedBannerKey = "";
@@ -168,7 +171,7 @@ let tonConnectInitialized = false;
 let tonConnectUI = null;
 
 // =========================================================
-// 5. Entry-Only Spin Loader (Same Wheel Design as Spin Page)
+// 5. Modern Luminous UI Styles, Entry Loader & Win Modal
 // =========================================================
 const loaderStartTime = Date.now();
 let loaderHideScheduled = false;
@@ -198,6 +201,7 @@ function saveUiSessionCache() {
     }
     sessionStorage.setItem("spinton_cache_config", JSON.stringify(CONFIG));
     sessionStorage.setItem("spinton_cache_segments", JSON.stringify(SPIN_SEGMENTS));
+    sessionStorage.setItem("spinton_cache_tasks", JSON.stringify(firebaseRootTasks));
   } catch (e) {}
 }
 
@@ -206,21 +210,20 @@ function hydrateUiFromSessionCache() {
     const cachedCfg = sessionStorage.getItem("spinton_cache_config");
     const cachedSegs = sessionStorage.getItem("spinton_cache_segments");
     const cachedUsr = sessionStorage.getItem("spinton_cache_user");
+    const cachedTasks = sessionStorage.getItem("spinton_cache_tasks");
 
-    if (cachedCfg) {
-      CONFIG = { ...DEFAULT_CONFIG, ...JSON.parse(cachedCfg) };
-    }
+    if (cachedCfg) CONFIG = { ...DEFAULT_CONFIG, ...JSON.parse(cachedCfg) };
     if (cachedSegs) {
       const parsedSegs = JSON.parse(cachedSegs);
-      if (Array.isArray(parsedSegs) && parsedSegs.length > 0) {
-        SPIN_SEGMENTS = parsedSegs;
-      }
+      if (Array.isArray(parsedSegs) && parsedSegs.length > 0) SPIN_SEGMENTS = parsedSegs;
+    }
+    if (cachedTasks) {
+      const parsedTasks = JSON.parse(cachedTasks);
+      if (Array.isArray(parsedTasks)) firebaseRootTasks = parsedTasks;
     }
     if (cachedUsr && USER_ID) {
       const parsedUsr = JSON.parse(cachedUsr);
-      if (String(parsedUsr.id) === USER_ID) {
-        userData = { ...userData, ...parsedUsr };
-      }
+      if (String(parsedUsr.id) === USER_ID) userData = { ...userData, ...parsedUsr };
     }
   } catch (e) {}
 }
@@ -238,7 +241,10 @@ function injectDynamicStylesAndLoader() {
         inset: 0;
         width: 100vw;
         height: 100vh;
-        background: radial-gradient(circle at top, #1a2744 0%, #090e1a 65%, #050811 100%);
+        background:
+          radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.22), transparent 45%),
+          radial-gradient(circle at 80% 80%, rgba(139, 92, 246, 0.22), transparent 45%),
+          #070b16;
         z-index: 99999;
         display: flex;
         flex-direction: column;
@@ -256,7 +262,7 @@ function injectDynamicStylesAndLoader() {
       }
       #appSpinLoader .wheel-stage {
         margin: 0 auto;
-        transform: scale(1.04);
+        transform: scale(1.02);
       }
       #loaderSpinWheelCanvas {
         width: 100%;
@@ -267,22 +273,22 @@ function injectDynamicStylesAndLoader() {
       }
       .spin-loader-glow {
         position: absolute;
-        inset: -18px;
+        inset: -20px;
         border-radius: 50%;
-        background: radial-gradient(circle, rgba(56, 189, 248, 0.32), rgba(139, 92, 246, 0.16) 55%, transparent 72%);
-        filter: blur(14px);
+        background: radial-gradient(circle, rgba(56, 189, 248, 0.36), rgba(139, 92, 246, 0.2) 55%, transparent 72%);
+        filter: blur(16px);
         animation: loaderPulse 1.5s ease-in-out infinite;
         pointer-events: none;
       }
       .spin-loader-title {
-        font-size: 20px;
+        font-size: 21px;
         font-weight: 800;
-        background: linear-gradient(90deg, #38bdf8, #c084fc, #fbbf24, #38bdf8);
+        background: linear-gradient(90deg, #38bdf8, #a78bfa, #fbbf24, #38bdf8);
         background-size: 200% auto;
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
         animation: gradientFlow 3s linear infinite;
-        letter-spacing: 0.4px;
+        letter-spacing: 0.3px;
         text-align: center;
       }
       .spin-loader-sub {
@@ -297,56 +303,141 @@ function injectDynamicStylesAndLoader() {
         100% { transform: rotate(360deg); }
       }
       @keyframes loaderPulse {
-        0%, 100% { opacity: 0.6; }
+        0%, 100% { opacity: 0.65; }
         50% { opacity: 1; }
       }
+      @keyframes gradientFlow {
+        0% { background-position: 0% center; }
+        100% { background-position: 200% center; }
+      }
 
-      /* Smooth Moving Text for Tasks & Notice */
+      /* Clean Static Task Text (Overrides jittery slide animation) */
       .task-left {
         min-width: 0;
         overflow: hidden;
       }
       .task-title {
-        background: linear-gradient(90deg, #f8fafc, #7dd3fc, #c4b5fd, #f8fafc);
-        background-size: 200% auto;
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        animation: gradientFlow 4s linear infinite, gentleSlideText 5s ease-in-out infinite alternate;
+        color: #f8fafc !important;
+        background: none !important;
+        -webkit-text-fill-color: #f8fafc !important;
+        animation: none !important;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        display: block !important;
       }
       .task-desc {
-        color: #cbd5e1;
-        animation: gentleSlideText 6s ease-in-out infinite alternate-reverse;
+        color: #94a3b8 !important;
+        animation: none !important;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .task-badge {
-        background: linear-gradient(90deg, #fbbf24, #34d399);
+        display: inline-block;
+        background: rgba(16, 185, 129, 0.14) !important;
+        border: 1px solid rgba(52, 211, 153, 0.35);
+        color: #34d399 !important;
+        -webkit-text-fill-color: #34d399 !important;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 700;
+        margin-top: 5px;
+        animation: none !important;
+      }
+
+      /* Custom Dynamic Task Icon Themes */
+      .bg-youtube { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.32); }
+      .bg-twitter { background: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.32); }
+      .bg-star    { background: rgba(251, 191, 36, 0.16); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.32); }
+      .bg-gift    { background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.32); }
+      .bg-web     { background: rgba(14, 165, 233, 0.16); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.32); }
+
+      /* Win Celebration Modal */
+      #winModalOverlay {
+        position: fixed;
+        inset: 0;
+        background: rgba(5, 8, 17, 0.78);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity 0.25s ease, visibility 0.25s ease;
+      }
+      #winModalOverlay.show {
+        opacity: 1;
+        visibility: visible;
+      }
+      .win-modal-card {
+        width: 100%;
+        max-width: 340px;
+        background: linear-gradient(180deg, rgba(30, 41, 68, 0.96), rgba(15, 23, 42, 0.98));
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        border-top: 1px solid rgba(255, 255, 255, 0.24);
+        border-radius: 22px;
+        padding: 26px 20px 20px;
+        text-align: center;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6), 0 0 35px rgba(56, 189, 248, 0.2);
+        transform: scale(0.9) translateY(12px);
+        transition: transform 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+        position: relative;
+        overflow: hidden;
+      }
+      #winModalOverlay.show .win-modal-card {
+        transform: scale(1) translateY(0);
+      }
+      .win-modal-glow {
+        position: absolute;
+        top: -40px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 180px;
+        height: 120px;
+        background: radial-gradient(circle, rgba(251, 191, 36, 0.38), rgba(56, 189, 248, 0.15) 60%, transparent 80%);
+        filter: blur(18px);
+        pointer-events: none;
+      }
+      .win-modal-icon {
+        width: 66px;
+        height: 66px;
+        margin: 0 auto 14px;
+        border-radius: 20px;
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(139, 92, 246, 0.24));
+        border: 1px solid rgba(125, 211, 252, 0.4);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 32px;
+        box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
+        position: relative;
+      }
+      .win-modal-title {
+        font-size: 13px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 1px;
+        color: #38bdf8;
+        margin-bottom: 6px;
+      }
+      .win-modal-prize {
+        font-size: 28px;
+        font-weight: 800;
+        background: linear-gradient(90deg, #ffffff, #7dd3fc, #fbbf24);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
-        font-weight: 700;
+        margin-bottom: 8px;
       }
-      .notice-marquee-wrap {
-        overflow: hidden;
-        white-space: nowrap;
-        width: 100%;
-      }
-      .notice-marquee-track {
-        display: inline-block;
-        padding-left: 100%;
-        animation: noticeTicker 18s linear infinite;
-      }
-      .notice-marquee-wrap:hover .notice-marquee-track {
-        animation-play-state: paused;
-      }
-      @keyframes noticeTicker {
-        0% { transform: translateX(0); }
-        100% { transform: translateX(-100%); }
-      }
-      @keyframes gentleSlideText {
-        0% { transform: translateX(0px); }
-        100% { transform: translateX(8px); }
-      }
-      @keyframes gradientFlow {
-        0% { background-position: 0% center; }
-        100% { background-position: 200% center; }
+      .win-modal-desc {
+        font-size: 12.5px;
+        color: #cbd5e1;
+        margin-bottom: 18px;
+        line-height: 1.5;
       }
     `;
     document.head.appendChild(style);
@@ -374,6 +465,42 @@ function injectDynamicStylesAndLoader() {
     document.body.appendChild(loader);
     drawWheelOnCanvas(document.getElementById("loaderSpinWheelCanvas"));
   }
+
+  if (!document.getElementById("winModalOverlay") && document.body) {
+    const modal = document.createElement("div");
+    modal.id = "winModalOverlay";
+    modal.innerHTML = `
+      <div class="win-modal-card">
+        <div class="win-modal-glow"></div>
+        <div class="win-modal-icon" id="winModalIcon">💎</div>
+        <div class="win-modal-title" id="winModalTitle">Congratulations!</div>
+        <div class="win-modal-prize" id="winModalPrize">+0.001 TON</div>
+        <div class="win-modal-desc" id="winModalDesc">Your reward has been added to your balance.</div>
+        <button type="button" class="btn btn-primary" onclick="closeWinModal()">Collect & Continue</button>
+      </div>
+    `;
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeWinModal();
+    });
+    document.body.appendChild(modal);
+  }
+}
+
+function showWinModal(title, prize, desc, iconHtml = "💎") {
+  injectDynamicStylesAndLoader();
+  const overlay = document.getElementById("winModalOverlay");
+  if (!overlay) return;
+  document.getElementById("winModalTitle").innerText = title;
+  document.getElementById("winModalPrize").innerText = prize;
+  document.getElementById("winModalDesc").innerText = desc;
+  document.getElementById("winModalIcon").innerHTML = iconHtml;
+  overlay.classList.add("show");
+}
+
+function closeWinModal() {
+  haptic("light");
+  const overlay = document.getElementById("winModalOverlay");
+  if (overlay) overlay.classList.remove("show");
 }
 
 function hideSpinLoader(immediate = false) {
@@ -381,7 +508,7 @@ function hideSpinLoader(immediate = false) {
   const loader = document.getElementById("appSpinLoader");
   if (!loader || loader.classList.contains("hidden")) return;
 
-  const minDisplayMs = immediate ? 0 : 950;
+  const minDisplayMs = immediate ? 0 : 900;
   const elapsed = Date.now() - loaderStartTime;
   const waitMs = Math.max(0, minDisplayMs - elapsed);
 
@@ -411,10 +538,14 @@ if (SHOW_ENTRY_LOADER) {
 }
 
 // =========================================================
-// 6. Helpers
+// 6. Helpers & Crisp SVG Icons
 // =========================================================
 function haptic(type = "light") {
   try { tg?.HapticFeedback?.impactOccurred(type); } catch (e) {}
+}
+
+function hapticTick() {
+  try { tg?.HapticFeedback?.selectionChanged(); } catch (e) {}
 }
 
 function showToast(msg) {
@@ -445,6 +576,55 @@ function maskUserId(uid) {
   return `ID ${s.slice(0, 2)}***${s.slice(-2)}`;
 }
 
+function getTonSvgIcon(size = 16) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" style="vertical-align:middle;flex-shrink:0;">
+    <circle cx="12" cy="12" r="11" fill="url(#tonGrad)" />
+    <path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/>
+    <defs><linearGradient id="tonGrad" x1="0" y1="0" x2="24" y2="24"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient></defs>
+  </svg>`;
+}
+
+function getDynamicTaskIconMeta(iconKey) {
+  const key = String(iconKey || "web").trim().toLowerCase();
+  if (key === "telegram" || key === "tg") {
+    return {
+      cls: "bg-tg",
+      svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>`
+    };
+  }
+  if (key === "youtube" || key === "yt") {
+    return {
+      cls: "bg-youtube",
+      svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M21.58 7.19a2.75 2.75 0 0 0-1.94-1.95C17.93 4.78 12 4.78 12 4.78s-5.93 0-7.64.46A2.75 2.75 0 0 0 2.42 7.2 28.8 28.8 0 0 0 2 12a28.8 28.8 0 0 0 .42 4.81 2.75 2.75 0 0 0 1.94 1.95c1.71.46 7.64.46 7.64.46s5.93 0 7.64-.46a2.75 2.75 0 0 0 1.94-1.95A28.8 28.8 0 0 0 22 12a28.8 28.8 0 0 0-.42-4.81zM10 15V9l5.2 3L10 15z"/></svg>`
+    };
+  }
+  if (key === "twitter" || key === "x") {
+    return {
+      cls: "bg-twitter",
+      svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>`
+    };
+  }
+  if (key === "gift" || key === "bonus") {
+    return {
+      cls: "bg-gift",
+      svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 7h-2.18A2.99 2.99 0 0 0 15 3c-1.28 0-2.37.81-2.8 1.95A2.99 2.99 0 0 0 9 3a2.99 2.99 0 0 0-2.82 4H4c-1.1 0-2 .9-2 2v2c0 .55.45 1 1 1h1v7c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-7h1c.55 0 1-.45 1-1V9c0-1.1-.9-2-2-2zm-5-2a1 1 0 1 1 0 2h-2V6a1 1 0 0 1 1-1h1zM9 5h1a1 1 0 0 1 1 1v1H9a1 1 0 1 1 0-2zm-3 7h5v7H6v-7zm12 7h-5v-7h5v7z"/></svg>`
+    };
+  }
+  if (key === "star" || key === "partner") {
+    return {
+      cls: "bg-star",
+      svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.92 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.08-1.01L12 2z"/></svg>`
+    };
+  }
+  if (key === "web" || key === "link" || !iconKey) {
+    return {
+      cls: "bg-web",
+      svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14A8.26 8.26 0 0 1 4 12c0-.69.09-1.36.26-2h3.38a16.5 16.5 0 0 0 0 4zm.81 2h2.95a15.65 15.65 0 0 0 1.38 3.56A8.03 8.03 0 0 1 5.07 16zm2.95-8H5.07a8.03 8.03 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.02 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.4 14.4 0 0 1 0-4h4.68a14.4 14.4 0 0 1 0 4zm.26 5.56A15.65 15.65 0 0 0 15.98 16h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14a16.5 16.5 0 0 0 0-4h3.38c.17.64.26 1.31.26 2s-.09 1.36-.26 2z"/></svg>`
+    };
+  }
+  return { cls: "bg-star", svg: `<span>${escapeHtml(iconKey)}</span>` };
+}
+
 function renderBlockedScreen(title, message) {
   hideSpinLoader(true);
   const main = document.querySelector("main.container");
@@ -462,8 +642,37 @@ function renderBlockedScreen(title, message) {
 }
 
 // =========================================================
-// 7. Load & Listen to Firebase Config (Read-Only)
+// 7. Load & Listen to Firebase Config + Dynamic Tasks
 // =========================================================
+function normalizeTaskList(raw, sourcePrefix = "task") {
+  if (!raw) return [];
+  const items = [];
+  if (Array.isArray(raw)) {
+    raw.forEach((t, idx) => {
+      if (t && typeof t === "object") {
+        items.push({ ...t, id: String(t.id || `${sourcePrefix}_${idx}`) });
+      }
+    });
+  } else if (typeof raw === "object") {
+    Object.entries(raw).forEach(([key, t]) => {
+      if (t && typeof t === "object") {
+        items.push({ ...t, id: String(t.id || key) });
+      }
+    });
+  }
+  return items;
+}
+
+function rebuildMergedTasks() {
+  const map = new Map();
+  normalizeTaskList(CONFIG.customTasks, "cfg").forEach(t => map.set(t.id, t));
+  firebaseRootTasks.forEach(t => map.set(t.id, t));
+
+  cachedMergedTasks = Array.from(map.values())
+    .filter(t => t && t.active !== false && t.title && t.url && /^https?:\/\//i.test(String(t.url).trim()))
+    .sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
+}
+
 function applyFirebaseConfig(remote) {
   if (!remote || typeof remote !== "object") return;
 
@@ -502,6 +711,7 @@ function applyFirebaseConfig(remote) {
     });
 
   SPIN_SEGMENTS = validSegments.length > 0 ? validSegments : [...DEFAULT_SPIN_SEGMENTS];
+  rebuildMergedTasks();
   isConfigLoaded = true;
   saveUiSessionCache();
 
@@ -546,6 +756,19 @@ function initFirebaseConfigListener() {
   });
 }
 
+function initDynamicTasksListener() {
+  db.ref("tasks").on("value", (snap) => {
+    firebaseRootTasks = snap.exists() ? normalizeTaskList(snap.val(), "fb") : [];
+    rebuildMergedTasks();
+    saveUiSessionCache();
+    if (!CONFIG.maintenanceMode && !isSpinning) {
+      renderHomePage();
+    }
+  }, (err) => {
+    console.warn("Dynamic tasks listener:", err?.message || err);
+  });
+}
+
 // =========================================================
 // 8. Secure User Init via Worker & Live Read Sync
 // =========================================================
@@ -553,7 +776,6 @@ async function initUserInFirebase() {
   if (!USER_ID || !userRef) return;
 
   try {
-    // সার্ভার থেকেই ইউজার তৈরি/আপডেট ও রেফারেল বোনাস প্রসেস হবে
     await callApi("/api/init-user");
 
     userRef.on("value", (snap) => {
@@ -602,7 +824,7 @@ async function initUserInFirebase() {
 }
 
 // =========================================================
-// 9. Render UI Across All Pages
+// 9. Render UI Across All Pages (Including Dynamic Tasks)
 // =========================================================
 function renderHeader() {
   const nameEl = document.getElementById("userName");
@@ -650,6 +872,65 @@ function renderBannerSlot() {
   s.type = "text/javascript";
   s.src = `https://www.highperformanceformat.com/${encodeURIComponent(key)}/invoke.js`;
   slot.appendChild(s);
+}
+
+function renderDynamicTasksUI() {
+  const container = document.querySelector("main.container");
+  if (!container) return;
+
+  let listEl = document.getElementById("dynamicTasksList");
+  if (!listEl) {
+    listEl = document.createElement("div");
+    listEl.id = "dynamicTasksList";
+
+    const bannerSlot = container.querySelector(".banner-slot");
+    if (bannerSlot) {
+      container.insertBefore(listEl, bannerSlot);
+    } else {
+      container.appendChild(listEl);
+    }
+  }
+
+  if (cachedMergedTasks.length === 0) {
+    listEl.innerHTML = "";
+    return;
+  }
+
+  const tasksHtml = cachedMergedTasks.map((task) => {
+    const taskId = String(task.id);
+    const isCompleted = Boolean(userData.completedSocial[taskId]);
+    const isRunning = Boolean(runningDynamicTasks[taskId]);
+    const reward = Number(task.reward || 1);
+    const iconMeta = getDynamicTaskIconMeta(task.icon);
+    const btnLabel = isCompleted ? "Done ✓" : (isRunning ? "Verifying..." : (task.buttonText || "Start"));
+
+    return `
+      <div class="task-item" data-task-id="${escapeHtml(taskId)}">
+        <div class="task-left">
+          <div class="task-icon ${iconMeta.cls}">${iconMeta.svg}</div>
+          <div>
+            <div class="task-title">${escapeHtml(task.title)}</div>
+            <div class="task-desc">${escapeHtml(task.description || "Complete this task to earn bonus spins")}</div>
+            <span class="task-badge">+${reward} Spin${reward !== 1 ? "s" : ""}</span>
+          </div>
+        </div>
+        <button
+          id="dynTaskBtn_${escapeHtml(taskId)}"
+          class="btn ${isCompleted ? "btn-outline" : "btn-accent"} btn-sm"
+          ${isCompleted || isRunning ? "disabled" : ""}
+          onclick="completeDynamicTask('${escapeHtml(taskId)}')"
+        >${escapeHtml(btnLabel)}</button>
+      </div>
+    `;
+  }).join("");
+
+  listEl.innerHTML = `
+    <div class="section-title" style="margin-top:8px;">
+      <span>🔥 Partner & Special Tasks</span>
+      <span style="font-size:11px; color:var(--text-muted);">${cachedMergedTasks.length} Available</span>
+    </div>
+    ${tasksHtml}
+  `;
 }
 
 function renderHomePage() {
@@ -716,15 +997,18 @@ function renderHomePage() {
       if (descP) {
         descP.innerText = "Complete this optional sponsor task to earn instant bonus spins.";
       }
-      if (!CONFIG.adsgramTaskBlockId) {
-        taskWidget.parentElement.style.display = "none";
-      } else {
-        taskWidget.parentElement.style.display = "block";
-      }
+      taskWidget.parentElement.style.display = CONFIG.adsgramTaskBlockId ? "block" : "none";
     }
 
     const btnTg = document.getElementById("btnTgJoin");
     if (btnTg) {
+      const tgRow = btnTg.closest(".task-item");
+      if (tgRow && !(CONFIG.telegramChannelUrl || "").trim()) {
+        tgRow.style.display = "none";
+      } else if (tgRow) {
+        tgRow.style.display = "flex";
+      }
+
       if (userData.completedSocial["tg_channel"]) {
         btnTg.disabled = true;
         btnTg.innerText = "Completed ✓";
@@ -734,6 +1018,8 @@ function renderHomePage() {
       }
     }
   }
+
+  renderDynamicTasksUI();
 }
 
 function renderSpinPage() {
@@ -752,7 +1038,7 @@ function renderSpinPage() {
       if (btnNeed) btnNeed.style.display = "flex";
     } else {
       btnSpin.disabled = false;
-      btnSpin.innerText = "🎡 Spin Wheel (1 Spin)";
+      btnSpin.innerText = "Spin Wheel (1 Spin)";
       if (btnNeed) btnNeed.style.display = "none";
     }
   }
@@ -764,7 +1050,7 @@ function renderSpinPage() {
     listEl.innerHTML = arr.slice(0, 10).map(item => `
       <div class="history-item">
         <div>
-          <strong>🎡 ${escapeHtml(item.label)}</strong><br>
+          <strong style="display:flex;align-items:center;gap:6px;">${getTonSvgIcon(14)} ${escapeHtml(item.label)}</strong>
           <small style="color:var(--text-muted);">${escapeHtml(item.timeStr || "")}</small>
         </div>
         <span class="status-paid">Won</span>
@@ -787,7 +1073,7 @@ function renderReferPage() {
   if (botUsername && USER_ID) {
     referLinkBox.innerText = `https://t.me/${botUsername}?startapp=ref_${USER_ID}`;
   } else {
-    referLinkBox.innerText = "Loading your referral link...";
+    referLinkBox.innerText = "Referral link unavailable. Bot username not set.";
   }
 }
 
@@ -927,7 +1213,7 @@ function renderPublicPayoutsUI() {
   listEl.innerHTML = channelBanner + cachedPublicPayouts.map(item => `
     <div class="history-item">
       <div>
-        <strong>💎 ${escapeHtml(item.tonAmount)} TON</strong>
+        <strong style="display:inline-flex;align-items:center;gap:5px;">${getTonSvgIcon(14)} ${escapeHtml(item.tonAmount)} TON</strong>
         <span style="font-size:11px; color:var(--text-muted);">→ ${escapeHtml(shortenAddress(item.tonAddress))}</span><br>
         <small style="color:var(--text-muted);">${escapeHtml(maskUserId(item.userId))} • ${escapeHtml(item.date || "")}</small>
       </div>
@@ -937,7 +1223,7 @@ function renderPublicPayoutsUI() {
 }
 
 // =========================================================
-// 11. Daily Bonus & Tasks (100% Server-Verified)
+// 11. Daily Bonus, Ads & Dynamic Firebase Tasks
 // =========================================================
 async function claimDailyBonus() {
   haptic("medium");
@@ -948,7 +1234,12 @@ async function claimDailyBonus() {
 
   try {
     const res = await callApi("/api/daily-bonus");
-    showToast(`🎉 +${res.reward} daily free spin${res.reward !== 1 ? "s" : ""} claimed!`);
+    showWinModal(
+      "Daily Check-In Claimed!",
+      `+${res.reward} Free Spin${res.reward !== 1 ? "s" : ""}`,
+      "Come back in 24 hours to claim your next daily bonus spins.",
+      "🎁"
+    );
   } catch (err) {
     showToast(err.message);
     renderHomePage();
@@ -1001,7 +1292,6 @@ function watchAdsgramAd() {
 
   adsgramController.show()
     .then(() => {
-      // AdsGram S2S থেকে Cloudflare Worker-এর মাধ্যমে সরাসরি স্পিন ক্রেডিট হবে
       showToast("⏳ Ad completed! Crediting your bonus spin...");
     })
     .catch(() => {
@@ -1105,6 +1395,18 @@ async function visitAdsterraLink() {
   }, 1000);
 }
 
+function openExternalSmartUrl(url) {
+  const cleanUrl = String(url || "").trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) return;
+  if (tg && tg.openTelegramLink && cleanUrl.startsWith("https://t.me/")) {
+    tg.openTelegramLink(cleanUrl);
+  } else if (tg && tg.openLink) {
+    tg.openLink(cleanUrl);
+  } else {
+    window.open(cleanUrl, "_blank");
+  }
+}
+
 function completeSocialTask(taskId) {
   haptic();
   if (!isFirebaseLoaded || !isConfigLoaded || userData.completedSocial[taskId]) return;
@@ -1114,13 +1416,7 @@ function completeSocialTask(taskId) {
     return showToast("Official channel task is currently unavailable.");
   }
 
-  if (tg && tg.openTelegramLink && channelUrl.startsWith("https://t.me/")) {
-    tg.openTelegramLink(channelUrl);
-  } else if (tg && tg.openLink) {
-    tg.openLink(channelUrl);
-  } else {
-    window.open(channelUrl, "_blank");
-  }
+  openExternalSmartUrl(channelUrl);
 
   const btn = document.getElementById("btnTgJoin");
   btn.disabled = true;
@@ -1138,6 +1434,55 @@ function completeSocialTask(taskId) {
   }, 5000);
 }
 
+function completeDynamicTask(taskId) {
+  haptic();
+  if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
+  if (userData.completedSocial[taskId] || runningDynamicTasks[taskId]) return;
+
+  const task = cachedMergedTasks.find(t => String(t.id) === String(taskId));
+  if (!task || !task.url) return showToast("Task is no longer available.");
+
+  runningDynamicTasks[taskId] = true;
+  openExternalSmartUrl(task.url);
+
+  const btn = document.getElementById(`dynTaskBtn_${taskId}`);
+  const waitSec = Math.max(3, Math.min(30, Number(task.waitSeconds || 5)));
+  let remaining = waitSec;
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = `${remaining}s...`;
+  }
+
+  const timer = setInterval(async () => {
+    remaining -= 1;
+    if (btn && remaining > 0) {
+      btn.innerText = `${remaining}s...`;
+    }
+
+    if (remaining <= 0) {
+      clearInterval(timer);
+      if (btn) btn.innerText = "Claiming...";
+
+      try {
+        const res = await callApi("/api/task/social-claim", { taskId });
+        const rewardAmt = Number(res.reward || task.reward || 1);
+        showWinModal(
+          "Task Completed!",
+          `+${rewardAmt} Spin${rewardAmt !== 1 ? "s" : ""}`,
+          `"${task.title}" verified and credited to your spin balance.`,
+          "⚡"
+        );
+      } catch (err) {
+        showToast("❌ " + (err.message || "Could not verify task."));
+      } finally {
+        delete runningDynamicTasks[taskId];
+        renderHomePage();
+      }
+    }
+  }, 1000);
+}
+
 let adsgramTaskListenerAttached = false;
 function initAdsgramTaskWidget() {
   const widget = document.getElementById("adsgramTaskWidget");
@@ -1151,14 +1496,13 @@ function initAdsgramTaskWidget() {
   if (!adsgramTaskListenerAttached) {
     adsgramTaskListenerAttached = true;
     widget.addEventListener("reward", () => {
-      // AdsGram Task S2S থেকে Cloudflare Worker-এর মাধ্যমে সরাসরি স্পিন ক্রেডিট হবে
       showToast("⏳ Sponsor task completed! Crediting your spin...");
     });
   }
 }
 
 // =========================================================
-// 12. Lucky Spin Wheel (Canvas + Server-Side Reward Engine)
+// 12. Lucky Spin Wheel (Luminous Canvas + Server Engine)
 // =========================================================
 function drawWheelOnCanvas(canvas) {
   if (!canvas || SPIN_SEGMENTS.length === 0) return;
@@ -1182,28 +1526,53 @@ function drawWheelOnCanvas(canvas) {
     const seg = SPIN_SEGMENTS[i];
     const startAngle = -Math.PI / 2 - sliceAngle / 2 + i * sliceAngle;
     const endAngle = startAngle + sliceAngle;
+    const baseColor = seg.color || "#2563eb";
+
+    // Luminous Radial Gradient per segment
+    const grad = ctx.createRadialGradient(cx, cy, 18, cx, cy, radius);
+    grad.addColorStop(0, "#0f172a");
+    grad.addColorStop(0.28, baseColor);
+    grad.addColorStop(1, baseColor);
 
     ctx.beginPath();
     ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, radius, startAngle, endAngle);
+    ctx.arc(cx, cy, radius - 3, startAngle, endAngle);
     ctx.closePath();
-    ctx.fillStyle = seg.color || "#1d4ed8";
+    ctx.fillStyle = grad;
     ctx.fill();
 
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "#0b1120";
+    // Crisp Highlight Divider
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
     ctx.stroke();
 
+    // Segment Label
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(startAngle + sliceAngle / 2);
     ctx.textAlign = "right";
     ctx.fillStyle = "#ffffff";
-    ctx.font = "bold 11.5px 'Segoe UI', sans-serif";
-    ctx.shadowColor = "rgba(0,0,0,0.6)";
-    ctx.shadowBlur = 3;
-    ctx.fillText(seg.label, radius - 14, 4);
+    ctx.font = "700 11.5px 'Plus Jakarta Sans', 'Segoe UI', sans-serif";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+    ctx.shadowBlur = 4;
+    ctx.fillText(seg.label, radius - 18, 4);
     ctx.restore();
+  }
+
+  // Luminous Outer LED Bulbs around the Wheel Rim
+  const bulbCount = count * 2;
+  for (let j = 0; j < bulbCount; j++) {
+    const angle = (j * 2 * Math.PI) / bulbCount;
+    const bx = cx + Math.cos(angle) * (radius - 7);
+    const by = cy + Math.sin(angle) * (radius - 7);
+
+    ctx.beginPath();
+    ctx.arc(bx, by, 2.3, 0, 2 * Math.PI);
+    ctx.fillStyle = j % 2 === 0 ? "#fde047" : "#7dd3fc";
+    ctx.shadowColor = j % 2 === 0 ? "#fbbf24" : "#38bdf8";
+    ctx.shadowBlur = 6;
+    ctx.fill();
+    ctx.shadowBlur = 0;
   }
 }
 
@@ -1253,15 +1622,30 @@ async function spinWheel() {
   currentWheelDeg += (5 * 360) + delta + jitter;
   canvas.style.transform = `rotate(${currentWheelDeg}deg)`;
 
+  // Subtle ticking haptic feedback during spin deceleration
+  const tickDelays = [220, 460, 740, 1060, 1450, 1920, 2480, 3150, 3800];
+  tickDelays.forEach(ms => setTimeout(() => { if (isSpinning) hapticTick(); }, ms));
+
   setTimeout(() => {
     haptic("heavy");
+    const isTonWin = winSeg.type === "ton";
+
     if (resultBox) {
-      resultBox.innerText = winSeg.type === "ton"
+      resultBox.innerText = isTonWin
         ? `🎉 Congratulations! You won ${winSeg.label}!`
         : `🎉 Awesome! You received ${winSeg.label}!`;
       resultBox.classList.add("show");
     }
-    showToast(`🎉 You won ${winSeg.label}!`);
+
+    showWinModal(
+      isTonWin ? "TON Reward Won!" : "Bonus Spins Won!",
+      winSeg.label,
+      isTonWin
+        ? "Credited directly to your withdrawable TON balance."
+        : "Extra spins have been added to your spin balance!",
+      isTonWin ? getTonSvgIcon(36) : "🎡"
+    );
+
     isSpinning = false;
     renderAll();
   }, 4300);
@@ -1545,7 +1929,12 @@ async function submitWithdraw(e) {
   try {
     await callApi("/api/withdraw", { tonAmount: tonAmountNum });
     document.getElementById("withdrawAmount").value = "";
-    showToast("✅ TON withdrawal request submitted!");
+    showWinModal(
+      "Withdrawal Requested!",
+      `${tonAmountNum.toFixed(4)} TON`,
+      "Your TON payout request has been queued and will be processed shortly.",
+      getTonSvgIcon(36)
+    );
   } catch (err) {
     showToast("❌ " + (err.message || "Failed to submit withdrawal request."));
   } finally {
@@ -1570,9 +1959,11 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   hydrateUiFromSessionCache();
+  rebuildMergedTasks();
   drawSpinWheel();
   renderAll();
 
+  initDynamicTasksListener();
   await initFirebaseConfigListener();
   if (!CONFIG.maintenanceMode) {
     await initUserInFirebase();
