@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <title>Invite & Earn - 𝗟𝗨𝗖𝗞𝗬𝗪𝗛𝗘𝗘𝗟 𝗧𝗢𝗡</title>
+  <title>Invite & Earn - LuckyWheel TON</title>
 
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -14,7 +14,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=3.0" />
+  <link rel="stylesheet" href="style.css?v=3.2" />
 </head>
 <body>
 
@@ -22,7 +22,7 @@
     <div class="user-info">
       <div class="avatar" id="userAvatar">U</div>
       <div>
-        <div class="user-name" id="userName">Loading...</div>
+        <div class="user-name" id="userName">Connecting...</div>
         <div class="user-id" id="userId">ID: ------</div>
       </div>
     </div>
@@ -51,23 +51,39 @@
     </div>
 
     <div class="card">
-      <div class="section-title">🔗 Your Personal Invite Link</div>
+      <div class="section-title">
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span>Your Personal Invite Link</span>
+        </span>
+      </div>
       <p style="font-size:12px; color:var(--text-muted); line-height:1.5;">
         Share your invite link below. When a friend opens the app for the first time through your link, you instantly receive bonus spins.
       </p>
-      <div class="ref-box" id="referLinkBox">Loading your referral link...</div>
+      <div class="ref-box" id="referLinkBox">Generating your invite link...</div>
 
       <div class="grid-2" style="margin-bottom:0;">
-        <button class="btn btn-outline" onclick="copyReferLink()">📋 Copy Link</button>
-        <button class="btn btn-primary" onclick="shareReferLink()">✈️ Share</button>
+        <button class="btn btn-outline" onclick="copyReferLink()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span>Copy Link</span>
+        </button>
+        <button class="btn btn-primary" onclick="shareReferLink()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+          <span>Share</span>
+        </button>
       </div>
     </div>
 
     <div class="card">
-      <div class="section-title">🏆 Referral Guidelines</div>
+      <div class="section-title">
+        <span class="title-with-icon">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+          <span>Referral Guidelines</span>
+        </span>
+      </div>
       <ul style="font-size:12px; color:var(--text-muted); padding-left:18px; line-height:1.8;">
         <li>Your friend must launch the Mini App for the first time using your link.</li>
-        <li>Self-referrals or fake accounts will result in permanent suspension.</li>
+        <li>Self-referrals or automated fake accounts will result in permanent suspension.</li>
         <li>Referral spin bonuses are credited directly to your Spin balance.</li>
       </ul>
     </div>
@@ -96,6 +112,6 @@
     </a>
   </nav>
 
-  <script src="app.js?v=3.1"></script>
+  <script src="app.js?v=3.2"></script>
 </body>
 </html>

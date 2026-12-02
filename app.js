@@ -15,15 +15,16 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.database();
 
 // =========================================================
-// 2. Secure Backend API (Primary + Backup Cloudflare Worker)
+// 2. Secure Backend API (Cloudflare Worker)
 // =========================================================
-const WORKER_URL   = "https://security-domen-4cea.mh3755904.workers.dev";
-const WORKER_URL_2 = "https://your-second-worker.workers.dev";
+const WORKER_URLS = [
+  "https://security-domen-4cea.mh3755904.workers.dev"
+];
 
 async function callApi(endpoint, body = {}) {
-  const urls = [WORKER_URL, WORKER_URL_2]
+  const urls = WORKER_URLS
     .map(u => String(u || "").trim().replace(/\/+$/, ""))
-    .filter(u => /^https?:\/\//i.test(u) && !u.includes("your-second-worker"));
+    .filter(u => /^https?:\/\//i.test(u));
 
   if (urls.length === 0) {
     throw new Error("Backend API URL is not configured.");
@@ -45,9 +46,9 @@ async function callApi(endpoint, body = {}) {
         body: JSON.stringify(body)
       });
     } catch (networkErr) {
-      lastError = new Error("Connection failed. Trying backup server...");
+      lastError = new Error("Connection failed. Please check your internet and try again.");
       if (i < urls.length - 1) continue;
-      throw new Error("Connection failed. Please check your internet and try again.");
+      throw lastError;
     }
 
     const data = await res.json().catch(() => ({}));
@@ -70,7 +71,7 @@ async function callApi(endpoint, body = {}) {
 // =========================================================
 // 3. Dynamic Configuration (Synced from Firebase `config`)
 // =========================================================
-const APP_NAME = "𝗟𝗨𝗖𝗞𝗬𝗪𝗛𝗘𝗘𝗟 𝗧𝗢𝗡";
+const APP_NAME = "LuckyWheel TON";
 
 const DEFAULT_SPIN_SEGMENTS = [
   { label: "0.001 TON",  type: "ton",  value: 0.001,  weight: 30, color: "#2563eb" },
@@ -92,6 +93,7 @@ const DEFAULT_CONFIG = {
   adsterraBannerKey: "",
   telegramChannelUrl: "",
   payoutChannelUrl: "",
+  supportUrl: "",
   tonConnectManifestUrl: "",
   noticeText: "Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and watch optional bonus ads for extra spins!",
   maintenanceMode: false,
@@ -120,6 +122,11 @@ let CONFIG = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
 let SPIN_SEGMENTS = [...DEFAULT_SPIN_SEGMENTS];
 let isConfigLoaded = false;
 
+// Clean browser/Telegram tab title from Unicode styling
+if (document.title) {
+  document.title = document.title.replace("𝗟𝗨𝗖𝗞𝗬𝗪𝗛𝗘𝗘𝗟 𝗧𝗢𝗡", APP_NAME);
+}
+
 // =========================================================
 // 4. Telegram WebApp & User Verification
 // =========================================================
@@ -128,8 +135,8 @@ if (tg) {
   tg.ready();
   tg.expand();
   try {
-    tg.setHeaderColor("#080d1a");
-    tg.setBackgroundColor("#080d1a");
+    tg.setHeaderColor("#070c18");
+    tg.setBackgroundColor("#070c18");
   } catch (e) {}
 }
 
@@ -147,6 +154,10 @@ db.ref(".info/serverTimeOffset").on("value", (snap) => {
 
 function getServerNow() {
   return Date.now() + serverTimeOffset;
+}
+
+function getTodayUtcStr() {
+  return new Date(getServerNow()).toISOString().slice(0, 10);
 }
 
 function roundTon(num) {
@@ -183,7 +194,8 @@ let userData = {
   tonAddress: "",
   walletType: "",
   spinHistory: {},
-  withdrawHistory: {}
+  withdrawHistory: {},
+  referrals: {}
 };
 
 let isFirebaseLoaded = false;
@@ -200,6 +212,7 @@ let cachedMergedTasks = [];
 let adsgramController = null;
 let loadedMonetagZone = "";
 let loadedBannerKey = "";
+let tonUsdPrice = 0;
 
 let tonConnectInitialized = false;
 let tonConnectUI = null;
@@ -209,7 +222,158 @@ let hadConnectedTonWallet = false;
 let isSyncingTonWallet = false;
 
 // =========================================================
-// 5. Modern Luminous UI Styles, Entry Loader & Win Modal
+// 5. Realistic Audio Engine (Web Audio API — Zero External Files)
+// =========================================================
+let audioCtx = null;
+let isSoundMuted = false;
+
+try {
+  isSoundMuted = localStorage.getItem("lw_sound_muted") === "1";
+} catch (e) {}
+
+function ensureAudioContext() {
+  if (isSoundMuted) return null;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioCtx) audioCtx = new Ctx();
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    return audioCtx;
+  } catch (e) {
+    return null;
+  }
+}
+
+function playWheelTickSound() {
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+  try {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(720, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(220, ctx.currentTime + 0.035);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.035);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.04);
+  } catch (e) {}
+}
+
+function playWinChime() {
+  const ctx = ensureAudioContext();
+  if (!ctx) return;
+  try {
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      const start = ctx.currentTime + idx * 0.075;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.09, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    });
+  } catch (e) {}
+}
+
+function toggleSoundMute() {
+  haptic("light");
+  isSoundMuted = !isSoundMuted;
+  try {
+    localStorage.setItem("lw_sound_muted", isSoundMuted ? "1" : "0");
+  } catch (e) {}
+  if (!isSoundMuted) ensureAudioContext();
+  updateSoundToggleBtn();
+  showToast(isSoundMuted ? "Sound muted" : "Sound enabled");
+}
+
+function updateSoundToggleBtn() {
+  const btn = document.getElementById("soundToggleBtn");
+  if (!btn) return;
+  btn.innerHTML = isSoundMuted
+    ? `${getUiIcon("volumeOff", 14)} <span>Muted</span>`
+    : `${getUiIcon("volumeOn", 14)} <span>Sound</span>`;
+}
+
+// =========================================================
+// 6. Live TON / USD Price Fetcher (Cached 5 Mins)
+// =========================================================
+async function fetchLiveTonPrice() {
+  try {
+    const cachedRaw = sessionStorage.getItem("spinton_ton_usd");
+    if (cachedRaw) {
+      const cached = JSON.parse(cachedRaw);
+      if (cached && cached.price > 0 && (Date.now() - cached.ts) < 5 * 60 * 1000) {
+        tonUsdPrice = Number(cached.price);
+        renderUsdEstimates();
+        return;
+      }
+    }
+  } catch (e) {}
+
+  let fetchedPrice = 0;
+
+  try {
+    const res = await fetch("https://tonapi.io/v2/rates?tokens=ton&currencies=usd");
+    if (res.ok) {
+      const json = await res.json();
+      fetchedPrice = Number(json?.rates?.TON?.prices?.USD || 0);
+    }
+  } catch (e) {}
+
+  if (!fetchedPrice) {
+    try {
+      const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd");
+      if (res.ok) {
+        const json = await res.json();
+        fetchedPrice = Number(json?.["the-open-network"]?.usd || 0);
+      }
+    } catch (e) {}
+  }
+
+  if (fetchedPrice > 0) {
+    tonUsdPrice = fetchedPrice;
+    try {
+      sessionStorage.setItem("spinton_ton_usd", JSON.stringify({ price: fetchedPrice, ts: Date.now() }));
+    } catch (e) {}
+    renderUsdEstimates();
+  }
+}
+
+function formatUsdEquivalent(tonAmount) {
+  if (!tonUsdPrice || tonUsdPrice <= 0) return "";
+  const usd = Number(tonAmount || 0) * tonUsdPrice;
+  if (usd <= 0) return "≈ $0.00 USD";
+  if (usd < 0.01) return `≈ $${usd.toFixed(4)} USD`;
+  return `≈ $${usd.toFixed(2)} USD`;
+}
+
+function renderUsdEstimates() {
+  if (!tonUsdPrice || tonUsdPrice <= 0) return;
+  const ton = roundTon(userData.tonBalance);
+  const usdText = formatUsdEquivalent(ton);
+
+  const homeUsdEl = document.getElementById("homeTonUsd");
+  if (homeUsdEl) homeUsdEl.innerText = usdText;
+
+  const spinUsdEl = document.getElementById("spinPageTonUsd");
+  if (spinUsdEl) spinUsdEl.innerText = usdText;
+
+  const wdUsdEl = document.getElementById("withdrawTonUsd");
+  if (wdUsdEl) wdUsdEl.innerText = usdText;
+}
+
+// =========================================================
+// 7. Modern Luminous UI Styles, Entry Loader & Win Modal
 // =========================================================
 const loaderStartTime = Date.now();
 let loaderHideScheduled = false;
@@ -326,7 +490,7 @@ function injectDynamicStylesAndLoader() {
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
         animation: gradientFlow 3s linear infinite;
-        letter-spacing: 0.4px;
+        letter-spacing: 0.3px;
         text-align: center;
       }
       .spin-loader-sub {
@@ -347,6 +511,105 @@ function injectDynamicStylesAndLoader() {
       @keyframes gradientFlow {
         0% { background-position: 0% center; }
         100% { background-position: 200% center; }
+      }
+
+      /* Realistic Wheel Pointer Wobble */
+      .wheel-pointer.tick-wobble {
+        animation: pointerWobble 0.14s ease-out;
+        transform-origin: top center;
+      }
+      @keyframes pointerWobble {
+        0% { transform: translateX(-50%) rotate(0deg); }
+        40% { transform: translateX(-50%) rotate(-14deg); }
+        100% { transform: translateX(-50%) rotate(0deg); }
+      }
+
+      /* Modern Static Announcement Card */
+      .notice-pro-wrap {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+      }
+      .notice-pro-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 9px;
+        background: rgba(56, 189, 248, 0.18);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #38bdf8;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        margin-top: 1px;
+      }
+      .notice-pro-text {
+        font-size: 12px;
+        color: #cbd5e1;
+        line-height: 1.5;
+        white-space: normal;
+      }
+      .notice-pro-text strong {
+        color: #f8fafc;
+      }
+
+      /* USD Valuation & Sound Pill */
+      .usd-sub-pill {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: rgba(240, 249, 255, 0.85);
+        margin-top: -4px;
+        margin-bottom: 10px;
+        position: relative;
+      }
+      .sound-toggle-btn {
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        color: #cbd5e1;
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 11px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        cursor: pointer;
+      }
+
+      /* Prize Odds Grid */
+      .odds-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .odds-item {
+        background: rgba(7, 12, 24, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.15);
+        border-radius: 11px;
+        padding: 8px 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+      }
+      .odds-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      .odds-dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+      .odds-pct {
+        font-size: 11px;
+        font-weight: 700;
+        color: #7dd3fc;
+        font-variant-numeric: tabular-nums;
       }
 
       /* Clean Static Task Text */
@@ -391,6 +654,33 @@ function injectDynamicStylesAndLoader() {
       .bg-star    { background: rgba(251, 191, 36, 0.16); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.32); }
       .bg-gift    { background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.32); }
       .bg-web     { background: rgba(14, 165, 233, 0.16); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.32); }
+
+      /* Verified Blockchain Link */
+      .tx-explorer-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #38bdf8;
+        text-decoration: none;
+        margin-top: 3px;
+      }
+      .tx-explorer-link:hover {
+        text-decoration: underline;
+      }
+      .withdraw-meta-box {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        background: rgba(7, 12, 24, 0.68);
+        border: 1px solid rgba(148, 163, 184, 0.15);
+        border-radius: 10px;
+        padding: 9px 11px;
+        font-size: 11px;
+        color: #94a3b8;
+        margin-bottom: 12px;
+      }
 
       /* Win Celebration Modal */
       #winModalOverlay {
@@ -497,7 +787,7 @@ function injectDynamicStylesAndLoader() {
       </div>
       <div>
         <div class="spin-loader-title">${APP_NAME}</div>
-        <div class="spin-loader-sub">Loading Lucky Wheel & Rewards...</div>
+        <div class="spin-loader-sub">Connecting to TON & Loading Rewards...</div>
       </div>
     `;
     document.body.appendChild(loader);
@@ -510,8 +800,8 @@ function injectDynamicStylesAndLoader() {
     modal.innerHTML = `
       <div class="win-modal-card">
         <div class="win-modal-glow"></div>
-        <div class="win-modal-icon" id="winModalIcon">💎</div>
-        <div class="win-modal-title" id="winModalTitle">Congratulations!</div>
+        <div class="win-modal-icon" id="winModalIcon"></div>
+        <div class="win-modal-title" id="winModalTitle">Congratulations</div>
         <div class="win-modal-prize" id="winModalPrize">+0.001 TON</div>
         <div class="win-modal-desc" id="winModalDesc">Your reward has been added to your balance.</div>
         <button type="button" class="btn btn-primary" onclick="closeWinModal()">Collect & Continue</button>
@@ -524,7 +814,7 @@ function injectDynamicStylesAndLoader() {
   }
 }
 
-function showWinModal(title, prize, desc, iconHtml = "💎") {
+function showWinModal(title, prize, desc, iconHtml = getTonSvgIcon(34)) {
   injectDynamicStylesAndLoader();
   const overlay = document.getElementById("winModalOverlay");
   if (!overlay) return;
@@ -546,7 +836,7 @@ function hideSpinLoader(immediate = false) {
   const loader = document.getElementById("appSpinLoader");
   if (!loader || loader.classList.contains("hidden")) return;
 
-  const minDisplayMs = immediate ? 0 : 900;
+  const minDisplayMs = immediate ? 0 : 750;
   const elapsed = Date.now() - loaderStartTime;
   const waitMs = Math.max(0, minDisplayMs - elapsed);
 
@@ -576,7 +866,7 @@ if (SHOW_ENTRY_LOADER) {
 }
 
 // =========================================================
-// 6. Helpers & Crisp SVG Icons
+// 8. Helpers & Clean Vector SVG Icons
 // =========================================================
 function haptic(type = "light") {
   try { tg?.HapticFeedback?.impactOccurred(type); } catch (e) {}
@@ -616,10 +906,24 @@ function maskUserId(uid) {
 
 function getTonSvgIcon(size = 16) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" style="vertical-align:middle;flex-shrink:0;">
-    <circle cx="12" cy="12" r="11" fill="url(#tonGrad)" />
+    <circle cx="12" cy="12" r="11" fill="#0ea5e9" />
     <path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/>
-    <defs><linearGradient id="tonGrad" x1="0" y1="0" x2="24" y2="24"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#0284c7"/></linearGradient></defs>
   </svg>`;
+}
+
+function getUiIcon(name, size = 16) {
+  const icons = {
+    megaphone: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>`,
+    gift: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg>`,
+    wheel: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>`,
+    bolt: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>`,
+    shield: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
+    volumeOn: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
+    volumeOff: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
+    lock: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+    external: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`
+  };
+  return icons[name] || "";
 }
 
 function getDynamicTaskIconMeta(iconKey) {
@@ -670,8 +974,10 @@ function renderBlockedScreen(title, message) {
   if (nav) nav.style.display = "none";
   if (main) {
     main.innerHTML = `
-      <div class="card" style="text-align:center; padding:28px 18px; margin-top:30px;">
-        <div style="font-size:38px; margin-bottom:10px;">🔒</div>
+      <div class="card" style="text-align:center; padding:30px 18px; margin-top:30px;">
+        <div style="width:54px;height:54px;margin:0 auto 12px;border-radius:16px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.35);color:#f87171;display:flex;align-items:center;justify-content:center;">
+          ${getUiIcon("lock", 26)}
+        </div>
         <h3 style="font-size:16px; margin-bottom:8px; color:#f8fafc;">${escapeHtml(title)}</h3>
         <p style="font-size:13px; color:#94a3b8; line-height:1.6;">${escapeHtml(message)}</p>
       </div>
@@ -680,7 +986,7 @@ function renderBlockedScreen(title, message) {
 }
 
 // =========================================================
-// 7. Load & Listen to Firebase Config + Dynamic Tasks
+// 9. Load & Listen to Firebase Config + Dynamic Tasks
 // =========================================================
 function normalizeTaskList(raw, sourcePrefix = "task") {
   if (!raw) return [];
@@ -808,72 +1114,98 @@ function initDynamicTasksListener() {
 }
 
 // =========================================================
-// 8. Secure User Init via Worker & Live Read Sync
+// 10. Secure User Init (Session-Throttled) & Live Sync
 // =========================================================
+function subscribeUserLiveUpdates() {
+  if (!userRef) return;
+
+  userRef.on("value", async (snap) => {
+    if (!snap.exists()) {
+      try {
+        await callApi("/api/init-user");
+      } catch (e) {}
+      return;
+    }
+
+    const val = snap.val();
+    userData = {
+      ...userData,
+      ...val,
+      spins: Number(val.spins || 0),
+      tonBalance: roundTon(val.tonBalance || 0),
+      totalTonEarned: roundTon(val.totalTonEarned || 0),
+      totalSpins: Number(val.totalSpins || 0),
+      referCount: Number(val.referCount || 0),
+      isBanned: Boolean(val.isBanned),
+      dailyCounts: {
+        adsgram: Number(val.dailyCounts?.adsgram || 0),
+        monetag: Number(val.dailyCounts?.monetag || 0),
+        adsterra: Number(val.dailyCounts?.adsterra || 0)
+      },
+      completedSocial: val.completedSocial || {},
+      spinHistory: val.spinHistory || {},
+      withdrawHistory: val.withdrawHistory || {},
+      referrals: val.referrals || {}
+    };
+
+    const wasLoaded = isFirebaseLoaded;
+    isFirebaseLoaded = true;
+    saveUiSessionCache();
+    hideSpinLoader();
+
+    if (pendingTonWallet !== undefined) {
+      const w = pendingTonWallet;
+      pendingTonWallet = undefined;
+      syncTonConnectWalletToServer(w);
+    } else if (!wasLoaded && tonConnectUI && tonConnectUI.wallet && userData.walletType !== "manual") {
+      syncTonConnectWalletToServer(tonConnectUI.wallet);
+    }
+
+    if (userData.isBanned) {
+      renderBlockedScreen(
+        "Account Suspended",
+        "Your account has been suspended due to a violation of our terms. Please contact support for details."
+      );
+      return;
+    }
+
+    if (!CONFIG.maintenanceMode && !isSpinning) {
+      renderAll();
+    }
+  });
+}
+
 async function initUserInFirebase() {
   if (!USER_ID || !userRef) return;
 
+  const todayUtc = getTodayUtcStr();
+  let alreadyInitedToday = false;
+
   try {
-    await callApi("/api/init-user");
+    alreadyInitedToday =
+      sessionStorage.getItem("spinton_inited_uid") === USER_ID &&
+      sessionStorage.getItem("spinton_inited_date") === todayUtc &&
+      userData.lastResetDate === todayUtc;
+  } catch (e) {}
 
-    userRef.on("value", (snap) => {
-      if (snap.exists()) {
-        const val = snap.val();
-        userData = {
-          ...userData,
-          ...val,
-          spins: Number(val.spins || 0),
-          tonBalance: roundTon(val.tonBalance || 0),
-          totalTonEarned: roundTon(val.totalTonEarned || 0),
-          totalSpins: Number(val.totalSpins || 0),
-          referCount: Number(val.referCount || 0),
-          isBanned: Boolean(val.isBanned),
-          dailyCounts: {
-            adsgram: Number(val.dailyCounts?.adsgram || 0),
-            monetag: Number(val.dailyCounts?.monetag || 0),
-            adsterra: Number(val.dailyCounts?.adsterra || 0)
-          },
-          completedSocial: val.completedSocial || {},
-          spinHistory: val.spinHistory || {},
-          withdrawHistory: val.withdrawHistory || {}
-        };
-
-        const wasLoaded = isFirebaseLoaded;
-        isFirebaseLoaded = true;
-        saveUiSessionCache();
-        hideSpinLoader();
-
-        // Telegram Wallet / TON Connect pending sync after Firebase user load
-        if (pendingTonWallet !== undefined) {
-          const w = pendingTonWallet;
-          pendingTonWallet = undefined;
-          syncTonConnectWalletToServer(w);
-        } else if (!wasLoaded && tonConnectUI && tonConnectUI.wallet && userData.walletType !== "manual") {
-          syncTonConnectWalletToServer(tonConnectUI.wallet);
-        }
-
-        if (userData.isBanned) {
-          renderBlockedScreen(
-            "Account Suspended",
-            "Your account has been suspended due to a violation of our terms. Please contact support for details."
-          );
-          return;
-        }
-
-        if (!CONFIG.maintenanceMode && !isSpinning) {
-          renderAll();
-        }
-      }
-    });
+  try {
+    if (!alreadyInitedToday) {
+      await callApi("/api/init-user");
+      try {
+        sessionStorage.setItem("spinton_inited_uid", USER_ID);
+        sessionStorage.setItem("spinton_inited_date", todayUtc);
+      } catch (e) {}
+    }
+    subscribeUserLiveUpdates();
   } catch (err) {
     console.error("Sync Error:", err);
     hideSpinLoader(true);
-    showToast("❌ " + (err.message || "Connection error. Please try again."));
+    showToast(err.message || "Connection error. Please try again.");
   }
 }
 
 // =========================================================
-// 9. Render UI Across All Pages (Including Dynamic Tasks)
+// 11. Render UI Across All Pages
 // =========================================================
 function renderHeader() {
   const nameEl = document.getElementById("userName");
@@ -951,7 +1283,7 @@ function renderDynamicTasksUI() {
     const isRunning = Boolean(runningDynamicTasks[taskId]);
     const reward = Number(task.reward || 1);
     const iconMeta = getDynamicTaskIconMeta(task.icon);
-    const btnLabel = isCompleted ? "Done ✓" : (isRunning ? "Verifying..." : (task.buttonText || "Start"));
+    const btnLabel = isCompleted ? "Completed" : (isRunning ? "Verifying..." : (task.buttonText || "Start"));
 
     return `
       <div class="task-item" data-task-id="${escapeHtml(taskId)}">
@@ -975,7 +1307,7 @@ function renderDynamicTasksUI() {
 
   listEl.innerHTML = `
     <div class="section-title" style="margin-top:8px;">
-      <span>🔥 Partner & Special Tasks</span>
+      <span>Partner & Special Tasks</span>
       <span style="font-size:11px; color:var(--text-muted);">${cachedMergedTasks.length} Available</span>
     </div>
     ${tasksHtml}
@@ -986,35 +1318,65 @@ function renderHomePage() {
   const homeTon = document.getElementById("homeTon");
   if (!homeTon) return;
 
+  // Replace old scrolling marquee with modern static notification banner
   const noticeBox = document.querySelector(".notice-box");
   if (noticeBox && CONFIG.noticeText) {
     noticeBox.innerHTML = `
-      <div class="notice-marquee-wrap">
-        <div class="notice-marquee-track">
-          📢 <strong>Announcement:</strong> ${escapeHtml(CONFIG.noticeText)}
+      <div class="notice-pro-wrap">
+        <div class="notice-pro-icon">${getUiIcon("megaphone", 15)}</div>
+        <div class="notice-pro-text">
+          <strong>Update:</strong> ${escapeHtml(CONFIG.noticeText)}
         </div>
       </div>
     `;
   }
 
   homeTon.innerText = roundTon(userData.tonBalance).toFixed(4);
-  document.getElementById("homeSpins").innerText = userData.spins || 0;
+
+  // Inject USD equivalent label under balance amount cleanly
+  const balCard = homeTon.closest(".balance-card");
+  if (balCard) {
+    let usdEl = document.getElementById("homeTonUsd");
+    if (!usdEl) {
+      const balAmountDiv = balCard.querySelector(".balance-amount");
+      if (balAmountDiv) {
+        usdEl = document.createElement("div");
+        usdEl.id = "homeTonUsd";
+        usdEl.className = "usd-sub-pill";
+        balAmountDiv.insertAdjacentElement("afterend", usdEl);
+      }
+    }
+  }
+  renderUsdEstimates();
+
+  const homeSpinsEl = document.getElementById("homeSpins");
+  if (homeSpinsEl) {
+    homeSpinsEl.innerText = userData.spins || 0;
+    if (homeSpinsEl.parentElement) {
+      homeSpinsEl.parentElement.innerHTML = `Available Spins: <strong style="color:#fde047;"><span id="homeSpins">${userData.spins || 0}</span></strong>`;
+    }
+  }
 
   const dailyReward = Number(CONFIG.rewardSpins.dailyBonus || 0);
-  document.getElementById("dailyBonusRewardText").innerText = `+${dailyReward} Spin${dailyReward !== 1 ? "s" : ""}`;
+  const dailyRewardEl = document.getElementById("dailyBonusRewardText");
+  if (dailyRewardEl) dailyRewardEl.innerText = `+${dailyReward} Spin${dailyReward !== 1 ? "s" : ""}`;
 
   const adsToday = userData.dailyCounts.adsgram + userData.dailyCounts.monetag + userData.dailyCounts.adsterra;
-  document.getElementById("statAdsToday").innerText = adsToday;
-  document.getElementById("statTotalSpins").innerText = userData.totalSpins || 0;
+  const statAds = document.getElementById("statAdsToday");
+  const statSpins = document.getElementById("statTotalSpins");
+  if (statAds) statAds.innerText = adsToday;
+  if (statSpins) statSpins.innerText = userData.totalSpins || 0;
 
   const dailyBtn = document.getElementById("dailyBonusBtn");
-  const hoursPassed = (getServerNow() - (userData.lastDailyClaim || 0)) / (1000 * 60 * 60);
-  if (userData.lastDailyClaim > 0 && hoursPassed < 24) {
-    dailyBtn.disabled = true;
-    dailyBtn.innerText = "Daily Bonus Claimed Today ✓";
-  } else {
-    dailyBtn.disabled = false;
-    dailyBtn.innerText = "Claim Daily Free Spins";
+  if (dailyBtn) {
+    const hoursPassed = (getServerNow() - (userData.lastDailyClaim || 0)) / (1000 * 60 * 60);
+    if (userData.lastDailyClaim > 0 && hoursPassed < 24) {
+      dailyBtn.disabled = true;
+      dailyBtn.innerText = "Claimed Today";
+    } else {
+      dailyBtn.disabled = false;
+      dailyBtn.innerText = "Claim Daily Free Spins";
+    }
   }
 
   const adsgramCountEl = document.getElementById("adsgramCount");
@@ -1060,7 +1422,7 @@ function renderHomePage() {
 
       if (userData.completedSocial["tg_channel"]) {
         btnTg.disabled = true;
-        btnTg.innerText = "Completed ✓";
+        btnTg.innerText = "Completed";
       } else {
         btnTg.disabled = false;
         btnTg.innerText = "Join";
@@ -1071,6 +1433,42 @@ function renderHomePage() {
   renderDynamicTasksUI();
 }
 
+function renderPrizeOddsCard() {
+  const container = document.querySelector("main.container");
+  const spinHero = document.querySelector(".spin-hero-card");
+  if (!container || !spinHero || SPIN_SEGMENTS.length === 0) return;
+
+  let oddsCard = document.getElementById("prizeOddsCard");
+  if (!oddsCard) {
+    oddsCard = document.createElement("div");
+    oddsCard.id = "prizeOddsCard";
+    oddsCard.className = "card";
+    spinHero.insertAdjacentElement("afterend", oddsCard);
+  }
+
+  const totalWeight = SPIN_SEGMENTS.reduce((sum, s) => sum + Math.max(0, Number(s.weight || 0)), 0) || 1;
+  const rowsHtml = SPIN_SEGMENTS.map(seg => {
+    const pct = ((Math.max(0, Number(seg.weight || 0)) / totalWeight) * 100).toFixed(1);
+    return `
+      <div class="odds-item">
+        <div class="odds-left">
+          <span class="odds-dot" style="background:${escapeHtml(seg.color || "#38bdf8")};"></span>
+          <span>${escapeHtml(seg.label)}</span>
+        </div>
+        <span class="odds-pct">${pct}%</span>
+      </div>
+    `;
+  }).join("");
+
+  oddsCard.innerHTML = `
+    <div class="section-title">
+      <span>Prize Pool & Win Odds</span>
+      <span style="font-size:11px; color:var(--text-muted);">Transparent Rates</span>
+    </div>
+    <div class="odds-grid">${rowsHtml}</div>
+  `;
+}
+
 function renderSpinPage() {
   const spinCountEl = document.getElementById("spinPageSpins");
   if (!spinCountEl) return;
@@ -1078,12 +1476,24 @@ function renderSpinPage() {
   spinCountEl.innerText = userData.spins || 0;
   document.getElementById("spinPageTon").innerText = roundTon(userData.tonBalance).toFixed(4);
 
+  // Inject Sound Mute Toggle cleanly in spin-stats-row
+  const statsRow = document.querySelector(".spin-stats-row");
+  if (statsRow && !document.getElementById("soundToggleBtn")) {
+    const soundBtn = document.createElement("button");
+    soundBtn.type = "button";
+    soundBtn.id = "soundToggleBtn";
+    soundBtn.className = "sound-toggle-btn";
+    soundBtn.onclick = toggleSoundMute;
+    statsRow.appendChild(soundBtn);
+    updateSoundToggleBtn();
+  }
+
   const btnSpin = document.getElementById("btnSpinNow");
   const btnNeed = document.getElementById("btnNeedSpins");
   if (!isSpinning) {
     if ((userData.spins || 0) <= 0) {
       btnSpin.disabled = true;
-      btnSpin.innerText = "No Spins Left • Earn Free Spins";
+      btnSpin.innerText = "No Spins Left — Earn Free Spins";
       if (btnNeed) btnNeed.style.display = "flex";
     } else {
       btnSpin.disabled = false;
@@ -1091,6 +1501,8 @@ function renderSpinPage() {
       if (btnNeed) btnNeed.style.display = "none";
     }
   }
+
+  renderPrizeOddsCard();
 
   const listEl = document.getElementById("recentSpinsList");
   const arr = Object.values(userData.spinHistory || {});
@@ -1102,7 +1514,7 @@ function renderSpinPage() {
           <strong style="display:flex;align-items:center;gap:6px;">${getTonSvgIcon(14)} ${escapeHtml(item.label)}</strong>
           <small style="color:var(--text-muted);">${escapeHtml(item.timeStr || "")}</small>
         </div>
-        <span class="status-paid">Won</span>
+        <span class="status-paid">Credited</span>
       </div>
     `).join("");
   } else {
@@ -1124,6 +1536,57 @@ function renderReferPage() {
   } else {
     referLinkBox.innerText = "Referral link unavailable. Bot username not set.";
   }
+
+  // Render Invited Friends list if stored in userData.referrals
+  const container = document.querySelector("main.container");
+  if (container) {
+    let refListCard = document.getElementById("invitedFriendsCard");
+    if (!refListCard) {
+      refListCard = document.createElement("div");
+      refListCard.id = "invitedFriendsCard";
+      refListCard.className = "card";
+      container.appendChild(refListCard);
+    }
+
+    const refsArr = Object.values(userData.referrals || {});
+    if (refsArr.length > 0) {
+      refsArr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      refListCard.innerHTML = `
+        <div class="section-title">
+          <span>Recent Invited Friends</span>
+          <span style="font-size:11px; color:var(--text-muted);">${refsArr.length} Total</span>
+        </div>
+        ${refsArr.slice(0, 15).map(r => `
+          <div class="history-item">
+            <div>
+              <strong>${escapeHtml(r.name || maskUserId(r.id || ""))}</strong><br>
+              <small style="color:var(--text-muted);">${escapeHtml(r.date || "")}</small>
+            </div>
+            <span class="status-paid">+${Number(r.bonus || refBonus)} Spins</span>
+          </div>
+        `).join("")}
+      `;
+    } else {
+      refListCard.innerHTML = `
+        <div class="section-title">
+          <span>Invited Friends</span>
+          <span style="font-size:11px; color:var(--text-muted);">${userData.referCount || 0} Total</span>
+        </div>
+        <p style="font-size:12px; color:var(--text-muted); text-align:center; padding:6px 0;">
+          ${(userData.referCount || 0) > 0
+            ? `You have ${userData.referCount} verified referral${userData.referCount === 1 ? "" : "s"}.`
+            : "No friends invited yet. Share your link above to earn bonus spins!"}
+        </p>
+      `;
+    }
+  }
+}
+
+function buildTxLinkHtml(item) {
+  const hash = String(item.txHash || item.txId || item.hash || "").trim();
+  if (!hash) return "";
+  const url = `https://tonviewer.com/transaction/${encodeURIComponent(hash)}`;
+  return `<a class="tx-explorer-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Tonviewer ${getUiIcon("external", 11)}</a>`;
 }
 
 function renderWithdrawPage() {
@@ -1136,6 +1599,31 @@ function renderWithdrawPage() {
   document.getElementById("withdrawTon").innerText = ton.toFixed(4);
   document.getElementById("minWithdrawText").innerText = `Minimum Withdrawal: ${minWithdraw.toFixed(4)} TON`;
   document.getElementById("minWithdrawInputLabel").innerText = minWithdraw;
+
+  // Inject USD value pill inside balance card
+  const withdrawTonEl = document.getElementById("withdrawTon");
+  const wdCard = withdrawTonEl?.closest(".card");
+  if (wdCard && !document.getElementById("withdrawTonUsd")) {
+    const usdRow = document.createElement("div");
+    usdRow.id = "withdrawTonUsd";
+    usdRow.style.cssText = "font-size:11.5px; color:#94a3b8; text-align:right; margin-top:-6px; margin-bottom:6px;";
+    const titleEl = wdCard.querySelector(".section-title");
+    if (titleEl) titleEl.insertAdjacentElement("afterend", usdRow);
+  }
+  renderUsdEstimates();
+
+  // Inject transparent Network Fee & Processing time box
+  const submitBtn = document.getElementById("withdrawSubmitBtn");
+  if (submitBtn && !document.getElementById("withdrawMetaInfo")) {
+    const metaBox = document.createElement("div");
+    metaBox.id = "withdrawMetaInfo";
+    metaBox.className = "withdraw-meta-box";
+    metaBox.innerHTML = `
+      <span>Network Fee: <strong style="color:#34d399;">Free</strong></span>
+      <span>Processing: <strong style="color:#f8fafc;">1–24 Hours</strong></span>
+    `;
+    submitBtn.insertAdjacentElement("beforebegin", metaBox);
+  }
 
   const withdrawInput = document.getElementById("withdrawAmount");
   if (withdrawInput) withdrawInput.min = minWithdraw;
@@ -1152,7 +1640,7 @@ function renderWithdrawPage() {
     walletDisplay.innerText = userData.tonAddress;
     walletDisplay.style.color = "#34d399";
     walletBadge.classList.add("connected");
-    walletBadge.innerText = userData.walletType === "tonconnect" ? "TON Connect ✓" : "Wallet Saved ✓";
+    walletBadge.innerText = userData.walletType === "tonconnect" ? "TON Connect" : "Wallet Saved";
     if (manualInput && !manualInput.value && userData.walletType === "manual") {
       manualInput.value = userData.tonAddress;
     }
@@ -1171,12 +1659,14 @@ function renderWithdrawPage() {
       const statusClass =
         statusLower === "paid" ? "status-paid" :
         statusLower === "rejected" ? "status-rejected" : "status-pending";
+      const txLink = buildTxLinkHtml(item);
 
       return `
         <div class="history-item">
           <div>
-            <strong>TON</strong> (${escapeHtml(shortenAddress(item.tonAddress))})<br>
-            <small style="color:var(--text-muted)">${escapeHtml(item.date)} • ${escapeHtml(item.tonAmount)} TON</small>
+            <strong>${escapeHtml(item.tonAmount)} TON</strong> <span style="font-size:11px; color:var(--text-muted);">(${escapeHtml(shortenAddress(item.tonAddress))})</span><br>
+            <small style="color:var(--text-muted)">${escapeHtml(item.date)}</small>
+            ${txLink ? `<div>${txLink}</div>` : ""}
           </div>
           <span class="${statusClass}">${escapeHtml(item.status || "Pending")}</span>
         </div>
@@ -1201,7 +1691,7 @@ function renderAll() {
 }
 
 // =========================================================
-// 10. Public Verified Payouts (Transparency & Proof)
+// 12. Public Verified Payouts (Transparency & Proof)
 // =========================================================
 function loadPublicPayoutsData() {
   db.ref("withdraws").limitToLast(40).on("value", (snap) => {
@@ -1230,7 +1720,7 @@ function renderPublicPayoutsUI() {
     card.className = "card";
     card.innerHTML = `
       <div class="section-title">
-        <span>✅ Verified Community Payouts</span>
+        <span>Verified Community Payouts</span>
         <span style="font-size:11px; color:#34d399;">Live Proof</span>
       </div>
       <div id="publicPayoutsList"></div>
@@ -1245,7 +1735,7 @@ function renderPublicPayoutsUI() {
   const channelBanner = channelLink
     ? `<div style="margin-bottom:10px; font-size:11px; color:var(--text-muted); display:flex; justify-content:space-between; align-items:center;">
          <span>All completed payouts are publicly verifiable.</span>
-         <a href="${escapeHtml(channelLink)}" target="_blank" style="color:#38bdf8; font-weight:600; text-decoration:none;">Proof Channel ↗</a>
+         <a href="${escapeHtml(channelLink)}" target="_blank" rel="noopener noreferrer" style="color:#38bdf8; font-weight:600; text-decoration:none;">Proof Channel ↗</a>
        </div>`
     : "";
 
@@ -1259,23 +1749,28 @@ function renderPublicPayoutsUI() {
     return;
   }
 
-  listEl.innerHTML = channelBanner + cachedPublicPayouts.map(item => `
-    <div class="history-item">
-      <div>
-        <strong style="display:inline-flex;align-items:center;gap:5px;">${getTonSvgIcon(14)} ${escapeHtml(item.tonAmount)} TON</strong>
-        <span style="font-size:11px; color:var(--text-muted);">→ ${escapeHtml(shortenAddress(item.tonAddress))}</span><br>
-        <small style="color:var(--text-muted);">${escapeHtml(maskUserId(item.userId))} • ${escapeHtml(item.date || "")}</small>
+  listEl.innerHTML = channelBanner + cachedPublicPayouts.map(item => {
+    const txLink = buildTxLinkHtml(item);
+    return `
+      <div class="history-item">
+        <div>
+          <strong style="display:inline-flex;align-items:center;gap:5px;">${getTonSvgIcon(14)} ${escapeHtml(item.tonAmount)} TON</strong>
+          <span style="font-size:11px; color:var(--text-muted);">→ ${escapeHtml(shortenAddress(item.tonAddress))}</span><br>
+          <small style="color:var(--text-muted);">${escapeHtml(maskUserId(item.userId))} • ${escapeHtml(item.date || "")}</small>
+          ${txLink ? `<div>${txLink}</div>` : ""}
+        </div>
+        <span class="status-paid">Verified Paid</span>
       </div>
-      <span class="status-paid">Verified Paid</span>
-    </div>
-  `).join("");
+    `;
+  }).join("");
 }
 
 // =========================================================
-// 11. Daily Bonus, Ads & Dynamic Firebase Tasks
+// 13. Daily Bonus, Ads & Dynamic Firebase Tasks
 // =========================================================
 async function claimDailyBonus() {
   haptic("medium");
+  ensureAudioContext();
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Syncing, please wait...");
 
   const btn = document.getElementById("dailyBonusBtn");
@@ -1283,11 +1778,12 @@ async function claimDailyBonus() {
 
   try {
     const res = await callApi("/api/daily-bonus");
+    playWinChime();
     showWinModal(
-      "Daily Check-In Claimed!",
+      "Daily Check-In Claimed",
       `+${res.reward} Free Spin${res.reward !== 1 ? "s" : ""}`,
       "Come back in 24 hours to claim your next daily bonus spins.",
-      "🎁"
+      getUiIcon("gift", 30)
     );
   } catch (err) {
     showToast(err.message);
@@ -1329,7 +1825,7 @@ function watchAdsgramAd() {
   haptic();
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
   if (userData.dailyCounts.adsgram >= CONFIG.limits.adsgram) {
-    return showToast("Today's Adsgram ad limit reached!");
+    return showToast("Today's Adsgram ad limit reached.");
   }
   if (!adsgramController) {
     return showToast("No video ads available right now. Please try again later.");
@@ -1341,7 +1837,7 @@ function watchAdsgramAd() {
 
   adsgramController.show()
     .then(() => {
-      showToast("⏳ Ad completed! Crediting your bonus spin...");
+      showToast("Ad completed. Crediting your bonus spin...");
     })
     .catch(() => {
       showToast("Please watch the full video ad to earn your bonus spins.");
@@ -1356,7 +1852,7 @@ function watchMonetagAd() {
   haptic();
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
   if (userData.dailyCounts.monetag >= CONFIG.limits.monetag) {
-    return showToast("Today's Monetag limit reached!");
+    return showToast("Today's Monetag limit reached.");
   }
 
   const zoneId = String(CONFIG.monetagZoneId || "").trim();
@@ -1373,13 +1869,13 @@ function watchMonetagAd() {
     .then(async () => {
       try {
         const res = await callApi("/api/task/monetag-claim");
-        showToast(`✅ +${res.reward} bonus spin${res.reward !== 1 ? "s" : ""} added!`);
+        showToast(`+${res.reward} bonus spin${res.reward !== 1 ? "s" : ""} added!`);
       } catch (apiErr) {
-        showToast("❌ " + (apiErr.message || "Could not verify reward."));
+        showToast(apiErr.message || "Could not verify reward.");
       }
     })
     .catch(() => {
-      showToast("❌ Could not load ad. Please try again.");
+      showToast("Could not load ad. Please try again.");
     })
     .finally(() => {
       btn.disabled = false;
@@ -1392,7 +1888,7 @@ async function visitAdsterraLink() {
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
   if (isAdsterraRunning) return;
   if (userData.dailyCounts.adsterra >= CONFIG.limits.adsterra) {
-    return showToast("Today's website visit limit reached!");
+    return showToast("Today's website visit limit reached.");
   }
 
   const directLink = (CONFIG.adsterraDirectLink || "").trim();
@@ -1409,7 +1905,7 @@ async function visitAdsterraLink() {
   } catch (err) {
     isAdsterraRunning = false;
     btn.disabled = false;
-    return showToast("❌ " + err.message);
+    return showToast(err.message);
   }
 
   if (tg && tg.openLink) {
@@ -1432,9 +1928,9 @@ async function visitAdsterraLink() {
       clearInterval(timer);
       try {
         const res = await callApi("/api/task/adsterra-claim");
-        showToast(`✅ Visit completed! +${res.reward} spin${res.reward !== 1 ? "s" : ""} added.`);
+        showToast(`Visit completed. +${res.reward} spin${res.reward !== 1 ? "s" : ""} added.`);
       } catch (err) {
-        showToast("❌ " + err.message);
+        showToast(err.message);
       } finally {
         isAdsterraRunning = false;
         btn.disabled = false;
@@ -1474,17 +1970,18 @@ function completeSocialTask(taskId) {
   setTimeout(async () => {
     try {
       const res = await callApi("/api/task/social-claim", { taskId });
-      showToast(`🎉 Channel task completed! +${res.reward} spin${res.reward !== 1 ? "s" : ""} added.`);
+      showToast(`Channel task completed! +${res.reward} spin${res.reward !== 1 ? "s" : ""} added.`);
     } catch (err) {
       btn.disabled = false;
       btn.innerText = "Join";
-      showToast("❌ " + err.message);
+      showToast(err.message);
     }
   }, 5000);
 }
 
 function completeDynamicTask(taskId) {
   haptic();
+  ensureAudioContext();
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
   if (userData.completedSocial[taskId] || runningDynamicTasks[taskId]) return;
 
@@ -1516,14 +2013,15 @@ function completeDynamicTask(taskId) {
       try {
         const res = await callApi("/api/task/social-claim", { taskId });
         const rewardAmt = Number(res.reward || task.reward || 1);
+        playWinChime();
         showWinModal(
-          "Task Completed!",
+          "Task Completed",
           `+${rewardAmt} Spin${rewardAmt !== 1 ? "s" : ""}`,
           `"${task.title}" verified and credited to your spin balance.`,
-          "⚡"
+          getUiIcon("bolt", 30)
         );
       } catch (err) {
-        showToast("❌ " + (err.message || "Could not verify task."));
+        showToast(err.message || "Could not verify task.");
       } finally {
         delete runningDynamicTasks[taskId];
         renderHomePage();
@@ -1545,13 +2043,13 @@ function initAdsgramTaskWidget() {
   if (!adsgramTaskListenerAttached) {
     adsgramTaskListenerAttached = true;
     widget.addEventListener("reward", () => {
-      showToast("⏳ Sponsor task completed! Crediting your spin...");
+      showToast("Sponsor task completed. Crediting your spin...");
     });
   }
 }
 
 // =========================================================
-// 12. Lucky Spin Wheel (Luminous Canvas + Server Engine)
+// 14. Lucky Spin Wheel (Luminous Canvas + Physics & Sound)
 // =========================================================
 function drawWheelOnCanvas(canvas) {
   if (!canvas || SPIN_SEGMENTS.length === 0) return;
@@ -1626,8 +2124,17 @@ function drawSpinWheel() {
   drawWheelOnCanvas(document.getElementById("loaderSpinWheelCanvas"));
 }
 
+function triggerPointerWobble() {
+  const ptr = document.querySelector(".spin-hero-card .wheel-pointer");
+  if (!ptr) return;
+  ptr.classList.remove("tick-wobble");
+  void ptr.offsetWidth;
+  ptr.classList.add("tick-wobble");
+}
+
 async function spinWheel() {
   haptic("medium");
+  ensureAudioContext();
   if (!isFirebaseLoaded || !userRef) return showToast("Syncing, please wait...");
   if (isSpinning) return;
 
@@ -1653,7 +2160,7 @@ async function spinWheel() {
   } catch (err) {
     isSpinning = false;
     renderSpinPage();
-    return showToast("❌ " + (err.message || "Could not start spin!"));
+    return showToast(err.message || "Could not start spin.");
   }
 
   const sliceDeg = 360 / SPIN_SEGMENTS.length;
@@ -1667,27 +2174,33 @@ async function spinWheel() {
   currentWheelDeg += (5 * 360) + delta + jitter;
   canvas.style.transform = `rotate(${currentWheelDeg}deg)`;
 
-  const tickDelays = [220, 460, 740, 1060, 1450, 1920, 2480, 3150, 3800];
-  tickDelays.forEach(ms => setTimeout(() => { if (isSpinning) hapticTick(); }, ms));
+  const tickDelays = [160, 320, 500, 700, 920, 1170, 1460, 1800, 2200, 2680, 3240, 3850];
+  tickDelays.forEach(ms => setTimeout(() => {
+    if (!isSpinning) return;
+    hapticTick();
+    playWheelTickSound();
+    triggerPointerWobble();
+  }, ms));
 
   setTimeout(() => {
     haptic("heavy");
+    playWinChime();
     const isTonWin = winSeg.type === "ton";
 
     if (resultBox) {
       resultBox.innerText = isTonWin
-        ? `🎉 Congratulations! You won ${winSeg.label}!`
-        : `🎉 Awesome! You received ${winSeg.label}!`;
+        ? `Congratulations! You won ${winSeg.label}.`
+        : `Awesome! You received ${winSeg.label}.`;
       resultBox.classList.add("show");
     }
 
     showWinModal(
-      isTonWin ? "TON Reward Won!" : "Bonus Spins Won!",
+      isTonWin ? "TON Reward Won" : "Bonus Spins Won",
       winSeg.label,
       isTonWin
         ? "Credited directly to your withdrawable TON balance."
-        : "Extra spins have been added to your spin balance!",
-      isTonWin ? getTonSvgIcon(36) : "🎡"
+        : "Extra spins have been added to your spin balance.",
+      isTonWin ? getTonSvgIcon(36) : getUiIcon("wheel", 32)
     );
 
     isSpinning = false;
@@ -1696,32 +2209,55 @@ async function spinWheel() {
 }
 
 // =========================================================
-// 13. Live Leaderboard Logic
+// 15. Live Leaderboard Logic (Public Node Priority + Safe Fallback)
 // =========================================================
+function normalizeLeaderboardEntries(snap) {
+  const users = [];
+  snap.forEach(child => {
+    const u = child.val();
+    if (u && (u.id || child.key) && !u.isBanned) {
+      users.push({
+        id: String(u.id || child.key),
+        name: u.name || "Telegram Player",
+        username: u.username || "",
+        totalTonEarned: roundTon(u.totalTonEarned ?? u.tonBalance ?? 0),
+        referCount: Number(u.referCount || 0),
+        totalSpins: Number(u.totalSpins || 0)
+      });
+    }
+  });
+  return users;
+}
+
 function loadLeaderboardData() {
   const listEl = document.getElementById("leaderboardList");
   if (!listEl) return;
 
-  db.ref("users").on("value", (snap) => {
-    const users = [];
-    snap.forEach(child => {
-      const u = child.val();
-      if (u && u.id && !u.isBanned) {
-        users.push({
-          id: String(u.id),
-          name: u.name || "Telegram Player",
-          username: u.username || "",
-          totalTonEarned: roundTon(u.totalTonEarned ?? u.tonBalance ?? 0),
-          referCount: Number(u.referCount || 0),
-          totalSpins: Number(u.totalSpins || 0)
-        });
-      }
+  // Prefer lightweight public `leaderboard` node if available; fallback safely to `users`
+  db.ref("leaderboard").once("value", (lbSnap) => {
+    if (lbSnap.exists()) {
+      db.ref("leaderboard").on("value", (snap) => {
+        cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
+        renderLeaderboardUI();
+      });
+      return;
+    }
+
+    db.ref("users").on("value", (snap) => {
+      cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
+      renderLeaderboardUI();
+    }, (err) => {
+      console.error("Leaderboard Error:", err);
+      listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center; padding:16px 0;">Failed to load leaderboard.</p>`;
     });
-    cachedLeaderboardUsers = users;
-    renderLeaderboardUI();
-  }, (err) => {
-    console.error("Leaderboard Error:", err);
-    listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center; padding:16px 0;">Failed to load leaderboard.</p>`;
+  }, () => {
+    db.ref("users").on("value", (snap) => {
+      cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
+      renderLeaderboardUI();
+    }, (err) => {
+      console.error("Leaderboard Error:", err);
+      listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center; padding:16px 0;">Failed to load leaderboard.</p>`;
+    });
   });
 }
 
@@ -1769,18 +2305,18 @@ function renderLeaderboardUI() {
   }
 
   const top3 = [
-    { user: sorted[1], rank: 2, cls: "rank-2", medal: "🥈" },
-    { user: sorted[0], rank: 1, cls: "rank-1", medal: "👑" },
-    { user: sorted[2], rank: 3, cls: "rank-3", medal: "🥉" }
+    { user: sorted[1], rank: 2, cls: "rank-2", badge: "#2" },
+    { user: sorted[0], rank: 1, cls: "rank-1", badge: "#1" },
+    { user: sorted[2], rank: 3, cls: "rank-3", badge: "#3" }
   ];
 
   podiumEl.innerHTML = top3.map(slot => {
     if (!slot.user) {
       return `
         <div class="podium-card ${slot.cls}">
-          <div class="podium-crown">${slot.medal}</div>
+          <div class="podium-crown" style="font-size:12px;font-weight:800;color:var(--text-muted);">${slot.badge}</div>
           <div class="podium-avatar">?</div>
-          <div class="podium-name">Empty</div>
+          <div class="podium-name">Open Slot</div>
           <div class="podium-score">--</div>
         </div>
       `;
@@ -1790,11 +2326,11 @@ function renderLeaderboardUI() {
     const sub = isTon ? `${u.totalSpins} Spins` : `${u.totalTonEarned.toFixed(3)} TON`;
     return `
       <div class="podium-card ${slot.cls}">
-        <div class="podium-crown">${slot.medal}</div>
+        <div class="podium-crown" style="font-size:12px;font-weight:800;color:${slot.rank === 1 ? "#fbbf24" : "#cbd5e1"};">${slot.badge}</div>
         <div class="podium-avatar">${escapeHtml(u.name.charAt(0).toUpperCase())}</div>
         <div class="podium-name">${escapeHtml(u.name)}</div>
         <div class="podium-score">${escapeHtml(score)}</div>
-        <div class="podium-sub">#${slot.rank} • ${escapeHtml(sub)}</div>
+        <div class="podium-sub">${escapeHtml(sub)}</div>
       </div>
     `;
   }).join("");
@@ -1830,7 +2366,7 @@ function renderLeaderboardUI() {
 }
 
 // =========================================================
-// 14. Referral Functions
+// 16. Referral Functions
 // =========================================================
 function copyReferLink() {
   haptic();
@@ -1840,7 +2376,7 @@ function copyReferLink() {
   }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(link)
-      .then(() => showToast("📋 Referral link copied!"))
+      .then(() => showToast("Referral link copied to clipboard."))
       .catch(() => fallbackCopy(link));
   } else {
     fallbackCopy(link);
@@ -1854,9 +2390,9 @@ function fallbackCopy(text) {
   ta.select();
   try {
     document.execCommand("copy");
-    showToast("📋 Referral link copied!");
+    showToast("Referral link copied to clipboard.");
   } catch (e) {
-    showToast("❌ Could not copy link.");
+    showToast("Could not copy link.");
   }
   document.body.removeChild(ta);
 }
@@ -1867,7 +2403,7 @@ function shareReferLink() {
   if (!link.startsWith("https://t.me/")) {
     return showToast("Bot username is not configured yet.");
   }
-  const text = encodeURIComponent(`Spin the Lucky Wheel on ${APP_NAME}, win TON rewards, and claim free daily spins! Join me now:`);
+  const text = encodeURIComponent(`Spin the Lucky Wheel on ${APP_NAME}, win TON rewards, and claim free daily spins. Join me now:`);
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${text}`;
 
   if (tg && tg.openTelegramLink) {
@@ -1878,7 +2414,7 @@ function shareReferLink() {
 }
 
 // =========================================================
-// 15. TON Connect + Manual Address + Secure TON Withdraw
+// 17. TON Connect + Manual Address + Secure TON Withdraw
 // =========================================================
 function isValidTonAddress(addr) {
   return /^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(String(addr || "").trim());
@@ -1898,7 +2434,7 @@ async function syncTonConnectWalletToServer(wallet) {
       const friendlyAddress = window.TON_CONNECT_UI.toUserFriendlyAddress(wallet.account.address);
       if (userData.tonAddress !== friendlyAddress || userData.walletType !== "tonconnect") {
         await callApi("/api/wallet", { tonAddress: friendlyAddress, walletType: "tonconnect" });
-        showToast("✅ TON Wallet connected successfully!");
+        showToast("TON Wallet connected successfully.");
       }
     } else if (hadConnectedTonWallet && userData.walletType === "tonconnect" && userData.tonAddress) {
       hadConnectedTonWallet = false;
@@ -1906,7 +2442,7 @@ async function syncTonConnectWalletToServer(wallet) {
       showToast("TON Wallet disconnected.");
     }
   } catch (err) {
-    showToast("❌ " + (err.message || "Failed to sync TON wallet."));
+    showToast(err.message || "Failed to sync TON wallet.");
   } finally {
     isSyncingTonWallet = false;
   }
@@ -1970,14 +2506,14 @@ async function saveManualTonAddress() {
   const addr = input.value.trim();
 
   if (!isValidTonAddress(addr)) {
-    return showToast("❌ Enter a valid TON address (48 chars starting with EQ or UQ).");
+    return showToast("Enter a valid TON address (48 chars starting with EQ or UQ).");
   }
 
   try {
     await callApi("/api/wallet", { tonAddress: addr, walletType: "manual" });
-    showToast("✅ TON wallet address saved!");
+    showToast("TON wallet address saved.");
   } catch (e) {
-    showToast("❌ " + (e.message || "Failed to save address."));
+    showToast(e.message || "Failed to save address.");
   }
 }
 
@@ -1991,13 +2527,14 @@ function fillMaxWithdraw() {
 async function submitWithdraw(e) {
   e.preventDefault();
   haptic("medium");
+  ensureAudioContext();
 
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Syncing data, please wait...");
   if (isWithdrawing) return;
 
   const tonAddr = (userData.tonAddress || "").trim();
   if (!isValidTonAddress(tonAddr)) {
-    return showToast("❌ Please connect or save your TON wallet address first.");
+    return showToast("Please connect or save your TON wallet address first.");
   }
 
   const minWithdraw = Number(CONFIG.minWithdrawTon || 0.05);
@@ -2016,14 +2553,15 @@ async function submitWithdraw(e) {
   try {
     await callApi("/api/withdraw", { tonAmount: tonAmountNum });
     document.getElementById("withdrawAmount").value = "";
+    playWinChime();
     showWinModal(
-      "Withdrawal Requested!",
+      "Withdrawal Requested",
       `${tonAmountNum.toFixed(4)} TON`,
-      "Your TON payout request has been queued and will be processed shortly.",
+      "Your TON payout request has been queued and will be processed within 1–24 hours.",
       getTonSvgIcon(36)
     );
   } catch (err) {
-    showToast("❌ " + (err.message || "Failed to submit withdrawal request."));
+    showToast(err.message || "Failed to submit withdrawal request.");
   } finally {
     isWithdrawing = false;
     submitBtn.disabled = false;
@@ -2032,7 +2570,7 @@ async function submitWithdraw(e) {
 }
 
 // =========================================================
-// 16. App Bootstrap
+// 18. App Bootstrap
 // =========================================================
 document.addEventListener("DOMContentLoaded", async () => {
   injectDynamicStylesAndLoader();
@@ -2057,6 +2595,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   rebuildMergedTasks();
   drawSpinWheel();
   renderAll();
+  fetchLiveTonPrice();
 
   initDynamicTasksListener();
   await initFirebaseConfigListener();
