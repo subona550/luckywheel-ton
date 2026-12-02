@@ -15,30 +15,63 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.database();
 
 // =========================================================
-// 2. Secure Backend API (Cloudflare Worker)
+// 2. Secure Backend API (Primary + Backup Cloudflare Worker)
 // =========================================================
-const WORKER_URL = "https://security-domen-4cea.mh3755904.workers.dev";
+const WORKER_URL   = "https://security-domen-4cea.mh3755904.workers.dev";
+const WORKER_URL_2 = "https://your-second-worker.workers.dev";
 
 async function callApi(endpoint, body = {}) {
-  const res = await fetch(`${WORKER_URL}${endpoint}`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Telegram-Init-Data": tg?.initData || ""
-    },
-    body: JSON.stringify(body)
-  });
+  const urls = [WORKER_URL, WORKER_URL_2]
+    .map(u => String(u || "").trim().replace(/\/+$/, ""))
+    .filter(u => /^https?:\/\//i.test(u) && !u.includes("your-second-worker"));
 
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || "Server request failed. Please try again.");
+  if (urls.length === 0) {
+    throw new Error("Backend API URL is not configured.");
   }
-  return data;
+
+  let lastError = null;
+
+  for (let i = 0; i < urls.length; i++) {
+    const baseUrl = urls[i];
+    let res;
+
+    try {
+      res = await fetch(`${baseUrl}${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Init-Data": tg?.initData || ""
+        },
+        body: JSON.stringify(body)
+      });
+    } catch (networkErr) {
+      lastError = new Error("Connection failed. Trying backup server...");
+      if (i < urls.length - 1) continue;
+      throw new Error("Connection failed. Please check your internet and try again.");
+    }
+
+    const data = await res.json().catch(() => ({}));
+
+    if ((res.status === 429 || res.status >= 500) && i < urls.length - 1) {
+      lastError = new Error(data.error || "Server busy.");
+      continue;
+    }
+
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || "Server request failed. Please try again.");
+    }
+
+    return data;
+  }
+
+  throw lastError || new Error("Server request failed. Please try again.");
 }
 
 // =========================================================
 // 3. Dynamic Configuration (Synced from Firebase `config`)
 // =========================================================
+const APP_NAME = "𝗟𝗨𝗖𝗞𝗬𝗪𝗛𝗘𝗘𝗟 𝗧𝗢𝗡";
+
 const DEFAULT_SPIN_SEGMENTS = [
   { label: "0.001 TON",  type: "ton",  value: 0.001,  weight: 30, color: "#2563eb" },
   { label: "0.004 TON",  type: "ton",  value: 0.004,  weight: 10, color: "#7c3aed" },
@@ -167,8 +200,13 @@ let cachedMergedTasks = [];
 let adsgramController = null;
 let loadedMonetagZone = "";
 let loadedBannerKey = "";
+
 let tonConnectInitialized = false;
 let tonConnectUI = null;
+let tonConnectRetryCount = 0;
+let pendingTonWallet = undefined;
+let hadConnectedTonWallet = false;
+let isSyncingTonWallet = false;
 
 // =========================================================
 // 5. Modern Luminous UI Styles, Entry Loader & Win Modal
@@ -288,7 +326,7 @@ function injectDynamicStylesAndLoader() {
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
         animation: gradientFlow 3s linear infinite;
-        letter-spacing: 0.3px;
+        letter-spacing: 0.4px;
         text-align: center;
       }
       .spin-loader-sub {
@@ -311,7 +349,7 @@ function injectDynamicStylesAndLoader() {
         100% { background-position: 200% center; }
       }
 
-      /* Clean Static Task Text (Overrides jittery slide animation) */
+      /* Clean Static Task Text */
       .task-left {
         min-width: 0;
         overflow: hidden;
@@ -458,7 +496,7 @@ function injectDynamicStylesAndLoader() {
         </div>
       </div>
       <div>
-        <div class="spin-loader-title">SpinTON Mini App</div>
+        <div class="spin-loader-title">${APP_NAME}</div>
         <div class="spin-loader-sub">Loading Lucky Wheel & Rewards...</div>
       </div>
     `;
@@ -799,9 +837,20 @@ async function initUserInFirebase() {
           spinHistory: val.spinHistory || {},
           withdrawHistory: val.withdrawHistory || {}
         };
+
+        const wasLoaded = isFirebaseLoaded;
         isFirebaseLoaded = true;
         saveUiSessionCache();
         hideSpinLoader();
+
+        // Telegram Wallet / TON Connect pending sync after Firebase user load
+        if (pendingTonWallet !== undefined) {
+          const w = pendingTonWallet;
+          pendingTonWallet = undefined;
+          syncTonConnectWalletToServer(w);
+        } else if (!wasLoaded && tonConnectUI && tonConnectUI.wallet && userData.walletType !== "manual") {
+          syncTonConnectWalletToServer(tonConnectUI.wallet);
+        }
 
         if (userData.isBanned) {
           renderBlockedScreen(
@@ -1528,7 +1577,6 @@ function drawWheelOnCanvas(canvas) {
     const endAngle = startAngle + sliceAngle;
     const baseColor = seg.color || "#2563eb";
 
-    // Luminous Radial Gradient per segment
     const grad = ctx.createRadialGradient(cx, cy, 18, cx, cy, radius);
     grad.addColorStop(0, "#0f172a");
     grad.addColorStop(0.28, baseColor);
@@ -1541,12 +1589,10 @@ function drawWheelOnCanvas(canvas) {
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // Crisp Highlight Divider
     ctx.lineWidth = 1.6;
     ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
     ctx.stroke();
 
-    // Segment Label
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(startAngle + sliceAngle / 2);
@@ -1559,7 +1605,6 @@ function drawWheelOnCanvas(canvas) {
     ctx.restore();
   }
 
-  // Luminous Outer LED Bulbs around the Wheel Rim
   const bulbCount = count * 2;
   for (let j = 0; j < bulbCount; j++) {
     const angle = (j * 2 * Math.PI) / bulbCount;
@@ -1622,7 +1667,6 @@ async function spinWheel() {
   currentWheelDeg += (5 * 360) + delta + jitter;
   canvas.style.transform = `rotate(${currentWheelDeg}deg)`;
 
-  // Subtle ticking haptic feedback during spin deceleration
   const tickDelays = [220, 460, 740, 1060, 1450, 1920, 2480, 3150, 3800];
   tickDelays.forEach(ms => setTimeout(() => { if (isSpinning) hapticTick(); }, ms));
 
@@ -1823,7 +1867,7 @@ function shareReferLink() {
   if (!link.startsWith("https://t.me/")) {
     return showToast("Bot username is not configured yet.");
   }
-  const text = encodeURIComponent("Spin the Lucky Wheel, win TON rewards, and claim free daily spins! Join me now:");
+  const text = encodeURIComponent(`Spin the Lucky Wheel on ${APP_NAME}, win TON rewards, and claim free daily spins! Join me now:`);
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${text}`;
 
   if (tg && tg.openTelegramLink) {
@@ -1840,38 +1884,81 @@ function isValidTonAddress(addr) {
   return /^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(String(addr || "").trim());
 }
 
+async function syncTonConnectWalletToServer(wallet) {
+  if (!isFirebaseLoaded) {
+    pendingTonWallet = wallet;
+    return;
+  }
+  if (isSyncingTonWallet) return;
+
+  isSyncingTonWallet = true;
+  try {
+    if (wallet && wallet.account && wallet.account.address) {
+      hadConnectedTonWallet = true;
+      const friendlyAddress = window.TON_CONNECT_UI.toUserFriendlyAddress(wallet.account.address);
+      if (userData.tonAddress !== friendlyAddress || userData.walletType !== "tonconnect") {
+        await callApi("/api/wallet", { tonAddress: friendlyAddress, walletType: "tonconnect" });
+        showToast("✅ TON Wallet connected successfully!");
+      }
+    } else if (hadConnectedTonWallet && userData.walletType === "tonconnect" && userData.tonAddress) {
+      hadConnectedTonWallet = false;
+      await callApi("/api/wallet", { tonAddress: "", walletType: "" });
+      showToast("TON Wallet disconnected.");
+    }
+  } catch (err) {
+    showToast("❌ " + (err.message || "Failed to sync TON wallet."));
+  } finally {
+    isSyncingTonWallet = false;
+  }
+}
+
 function initTonConnect() {
-  if (tonConnectInitialized) return;
   const btnRoot = document.getElementById("ton-connect-btn");
-  if (!btnRoot || !window.TON_CONNECT_UI) return;
+  if (!btnRoot) return;
+
+  const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
+
+  if (tonConnectInitialized && tonConnectUI) {
+    if (botUsername) {
+      try {
+        tonConnectUI.uiOptions = {
+          actionsConfiguration: {
+            twaReturnUrl: `https://t.me/${botUsername}?startapp=withdraw`
+          }
+        };
+      } catch (e) {}
+    }
+    return;
+  }
+
+  if (!window.TON_CONNECT_UI) {
+    if (tonConnectRetryCount < 15) {
+      tonConnectRetryCount += 1;
+      setTimeout(initTonConnect, 400);
+    }
+    return;
+  }
 
   tonConnectInitialized = true;
   const manifestUrl = (CONFIG.tonConnectManifestUrl || "").trim()
     ? CONFIG.tonConnectManifestUrl.trim()
     : new URL("tonconnect-manifest.json", window.location.href).href;
 
-  tonConnectUI = new window.TON_CONNECT_UI.TonConnectUI({
+  const tcOptions = {
     manifestUrl: manifestUrl,
     buttonRootId: "ton-connect-btn"
-  });
+  };
 
-  tonConnectUI.onStatusChange(async (wallet) => {
-    if (!isFirebaseLoaded) return;
+  if (botUsername) {
+    tcOptions.actionsConfiguration = {
+      twaReturnUrl: `https://t.me/${botUsername}?startapp=withdraw`
+    };
+  }
 
-    try {
-      if (wallet && wallet.account && wallet.account.address) {
-        const friendlyAddress = window.TON_CONNECT_UI.toUserFriendlyAddress(wallet.account.address);
-        if (userData.tonAddress !== friendlyAddress || userData.walletType !== "tonconnect") {
-          await callApi("/api/wallet", { tonAddress: friendlyAddress, walletType: "tonconnect" });
-          showToast("✅ TON Wallet connected successfully!");
-        }
-      } else if (userData.walletType === "tonconnect") {
-        await callApi("/api/wallet", { tonAddress: "", walletType: "" });
-        showToast("TON Wallet disconnected.");
-      }
-    } catch (err) {
-      showToast("❌ " + err.message);
-    }
+  tonConnectUI = new window.TON_CONNECT_UI.TonConnectUI(tcOptions);
+
+  tonConnectUI.onStatusChange((wallet) => {
+    syncTonConnectWalletToServer(wallet);
   });
 }
 
@@ -1955,6 +2042,14 @@ document.addEventListener("DOMContentLoaded", async () => {
       "Open Inside Telegram",
       "This Mini App is only available inside Telegram. Please launch it from the official Telegram bot."
     );
+    return;
+  }
+
+  // Return directly to Withdraw page when redirected back from Telegram Wallet (@wallet)
+  const startParam = String(tg?.initDataUnsafe?.start_param || "").trim();
+  if (startParam === "withdraw" && !window.location.pathname.endsWith("withdraw.html")) {
+    markAppEntered();
+    window.location.replace("withdraw.html");
     return;
   }
 
