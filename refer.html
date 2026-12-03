@@ -14,7 +14,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=3.2" />
+  <link rel="stylesheet" href="style.css?v=5.0" />
 </head>
 <body>
 
@@ -27,21 +27,21 @@
       </div>
     </div>
     <div class="header-pills">
-      <div class="spin-pill">
+      <a href="spin.html" class="spin-pill">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>
         <span id="headerSpins">0</span>
-      </div>
-      <div class="ton-pill">
+      </a>
+      <a href="withdraw.html" class="ton-pill">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="11" fill="#0ea5e9"/><path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/></svg>
         <span id="headerTon">0.0000</span>
-      </div>
+      </a>
     </div>
   </header>
 
   <div id="toast" class="toast">Notification</div>
 
   <main class="container">
-    <div class="balance-card" style="background: linear-gradient(135deg, #059669, #0ea5e9);">
+    <div class="balance-card balance-card-emerald">
       <div class="balance-label">Invite Friends & Earn Free Spins</div>
       <div class="balance-amount" id="referBonusText">+3 Spins</div>
       <div class="balance-sub">
@@ -58,16 +58,16 @@
         </span>
       </div>
       <p style="font-size:12px; color:var(--text-muted); line-height:1.5;">
-        Share your invite link below. When a friend opens the app for the first time through your link, you instantly receive bonus spins.
+        Share your invite link below. Your friend must open the bot and press <strong>Start</strong> before launching the Mini App to verify your referral bonus.
       </p>
       <div class="ref-box" id="referLinkBox">Generating your invite link...</div>
 
       <div class="grid-2" style="margin-bottom:0;">
-        <button class="btn btn-outline" onclick="copyReferLink()">
+        <button type="button" class="btn btn-outline" onclick="copyReferLink()">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           <span>Copy Link</span>
         </button>
-        <button class="btn btn-primary" onclick="shareReferLink()">
+        <button type="button" class="btn btn-primary" onclick="shareReferLink()">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
           <span>Share</span>
         </button>
@@ -82,11 +82,13 @@
         </span>
       </div>
       <ul style="font-size:12px; color:var(--text-muted); padding-left:18px; line-height:1.8;">
-        <li>Your friend must launch the Mini App for the first time using your link.</li>
+        <li>Your friend must open the bot using your link and press <strong>Start</strong> first.</li>
         <li>Self-referrals or automated fake accounts will result in permanent suspension.</li>
         <li>Referral spin bonuses are credited directly to your Spin balance.</li>
       </ul>
     </div>
+
+    <div id="invitedFriendsCard" class="card"></div>
   </main>
 
   <nav class="bottom-nav">
@@ -112,6 +114,6 @@
     </a>
   </nav>
 
-  <script src="app.js?v=3.2"></script>
+  <script src="app.js?v=5.0"></script>
 </body>
 </html>

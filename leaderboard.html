@@ -14,7 +14,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=3.2" />
+  <link rel="stylesheet" href="style.css?v=5.0" />
 </head>
 <body>
 
@@ -27,14 +27,14 @@
       </div>
     </div>
     <div class="header-pills">
-      <div class="spin-pill">
+      <a href="spin.html" class="spin-pill">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>
         <span id="headerSpins">0</span>
-      </div>
-      <div class="ton-pill">
+      </a>
+      <a href="withdraw.html" class="ton-pill">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="11" fill="#0ea5e9"/><path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/></svg>
         <span id="headerTon">0.0000</span>
-      </div>
+      </a>
     </div>
   </header>
 
@@ -46,11 +46,12 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="#fbbf24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0 0 11 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 0 0 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>
         <span>Champions Leaderboard</span>
       </h2>
-      <p>Live rankings of top TON earners and community inviters</p>
+      <p>Live rankings of top TON earners, verified payouts & community inviters</p>
 
-      <div class="lb-tabs">
-        <button id="tabLbTon" class="lb-tab-btn active" onclick="switchLeaderboardTab('ton')">Top TON Earners</button>
-        <button id="tabLbRefer" class="lb-tab-btn" onclick="switchLeaderboardTab('refer')">Top Referrers</button>
+      <div class="lb-tabs three-tabs">
+        <button type="button" id="tabLbTon" class="lb-tab-btn active" onclick="switchLeaderboardTab('ton')">Top TON</button>
+        <button type="button" id="tabLbPayouts" class="lb-tab-btn" onclick="switchLeaderboardTab('payouts')">Top Payouts</button>
+        <button type="button" id="tabLbRefer" class="lb-tab-btn" onclick="switchLeaderboardTab('refer')">Top Invites</button>
       </div>
     </div>
 
@@ -100,6 +101,6 @@
     </a>
   </nav>
 
-  <script src="app.js?v=3.2"></script>
+  <script src="app.js?v=5.0"></script>
 </body>
 </html>

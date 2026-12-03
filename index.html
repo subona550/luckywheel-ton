@@ -16,7 +16,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
   <script src="https://sad.adsgram.ai/js/sad.min.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=4.0" />
+  <link rel="stylesheet" href="style.css?v=5.0" />
 </head>
 <body>
 
@@ -188,12 +188,32 @@
       <div class="banner-slot" style="display:none;"></div>
     </section>
 
-    <!-- ==================== TAB 2: LUCKY SPIN ==================== -->
+    <!-- ==================== TAB 2: LUCKY SPIN (SUPER GETUP) ==================== -->
     <section id="view-spin" class="tab-view">
-      <div class="spin-hero-card">
+      <div class="spin-hero-card super-getup">
+        <div id="spinProHeader" class="spin-pro-header">
+          <span class="spin-pro-badge"><span class="spin-live-dot"></span> Super TON Wheel</span>
+          <button type="button" id="soundToggleBtn" class="sound-toggle-btn" onclick="toggleSoundMute()">Sound</button>
+        </div>
+
         <div class="spin-stats-row">
           <span>Spins: <strong style="color:#fde047;"><span id="spinPageSpins">0</span></strong></span>
           <span>Balance: <strong style="color:#7dd3fc;"><span id="spinPageTon">0.0000</span> TON</strong></span>
+        </div>
+
+        <div id="spinQuickStats" class="spin-quick-stats">
+          <div class="spin-qstat-box">
+            <div class="spin-qstat-val" style="color:#fde047;" id="qStatSpins">0</div>
+            <div class="spin-qstat-lbl">Spins Left</div>
+          </div>
+          <div class="spin-qstat-box">
+            <div class="spin-qstat-val" style="color:#7dd3fc;" id="qStatWonTon">0.0000</div>
+            <div class="spin-qstat-lbl">Total Won TON</div>
+          </div>
+          <div class="spin-qstat-box">
+            <div class="spin-qstat-val" style="color:#34d399;" id="qStatTotalSpins">0</div>
+            <div class="spin-qstat-lbl">Total Spins</div>
+          </div>
         </div>
 
         <div class="wheel-stage">
@@ -209,8 +229,8 @@
 
         <div id="spinResultBox" class="spin-result-banner"></div>
 
-        <button type="button" id="btnSpinNow" class="btn btn-gradient" onclick="spinWheel()">
-          Spin Wheel (1 Spin)
+        <button type="button" id="btnSpinNow" class="btn btn-gradient btn-spin-ready" onclick="spinWheel()">
+          SPIN & WIN TON (1 Spin)
         </button>
 
         <button type="button" id="btnNeedSpins" class="btn btn-outline" style="margin-top:10px; display:none;" onclick="switchTab('home')">
@@ -238,18 +258,19 @@
       </div>
     </section>
 
-    <!-- ==================== TAB 3: LEADERBOARD ==================== -->
+    <!-- ==================== TAB 3: LEADERBOARD & PAYMENT LEADERBOARD ==================== -->
     <section id="view-ranks" class="tab-view">
       <div class="lb-hero">
         <h2 class="title-with-icon" style="justify-content:center;">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="#fbbf24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0 0 11 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 0 0 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>
           <span>Champions Leaderboard</span>
         </h2>
-        <p>Live rankings of top TON earners and community inviters</p>
+        <p>Live rankings of top TON earners, verified payouts & community inviters</p>
 
-        <div class="lb-tabs">
-          <button type="button" id="tabLbTon" class="lb-tab-btn active" onclick="switchLeaderboardTab('ton')">Top TON Earners</button>
-          <button type="button" id="tabLbRefer" class="lb-tab-btn" onclick="switchLeaderboardTab('refer')">Top Referrers</button>
+        <div class="lb-tabs three-tabs">
+          <button type="button" id="tabLbTon" class="lb-tab-btn active" onclick="switchLeaderboardTab('ton')">Top TON</button>
+          <button type="button" id="tabLbPayouts" class="lb-tab-btn" onclick="switchLeaderboardTab('payouts')">Top Payouts</button>
+          <button type="button" id="tabLbRefer" class="lb-tab-btn" onclick="switchLeaderboardTab('refer')">Top Invites</button>
         </div>
       </div>
 
@@ -294,7 +315,7 @@
           </span>
         </div>
         <p style="font-size:12px; color:var(--text-muted); line-height:1.5;">
-          Share your invite link below. When a friend opens the app for the first time through your link, you instantly receive bonus spins.
+          Share your invite link below. Your friend must open the bot and press <strong>Start</strong> before launching the Mini App to verify your referral bonus.
         </p>
         <div class="ref-box" id="referLinkBox">Generating your invite link...</div>
 
@@ -318,9 +339,9 @@
           </span>
         </div>
         <ul style="font-size:12px; color:var(--text-muted); padding-left:18px; line-height:1.8;">
-          <li>Your friend must launch the Mini App for the first time using your link.</li>
+          <li>Your friend must open the bot using your link and press <strong>Start</strong> first.</li>
           <li>Self-referrals or fake accounts will result in permanent suspension.</li>
-          <li>Referral spin bonuses are credited instantly to your Spin balance.</li>
+          <li>Referral spin bonuses are credited instantly once verified.</li>
         </ul>
       </div>
 
@@ -464,6 +485,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=4.0"></script>
+  <script src="app.js?v=5.0"></script>
 </body>
 </html>

@@ -8,8 +8,7 @@ const firebaseConfig = {
   projectId: "ads-earning-26019",
   storageBucket: "ads-earning-26019.firebasestorage.app",
   messagingSenderId: "226920017119",
-  appId: "1:226920017119:web:f9e5d2baac8cc86ab30d6a",
-  measurementId: "G-19WJNHRNXQ"
+  appId: "1:226920017119:web:f9e5d2baac8cc86ab30d6a"
 };
 
 if (!firebase.apps.length) {
@@ -18,33 +17,63 @@ if (!firebase.apps.length) {
 const db = firebase.database();
 
 // =========================================================
-// 2. Dual Cloudflare Worker API (Fast Timeout + Sticky Failover)
+// 2. Dual Split API Architecture (100% Secure Service Split)
 // =========================================================
-const WORKER_URLS = [
-  "https://security-domen-4cea.mh3755904.workers.dev",
-  "https://icy-unit-1ee7.mh3755904.workers.dev"
-];
+// Worker 1 (CORE): Auth, Bot-Start Gate, Referral, Spin, Wallet, Withdraw
+// Worker 2 (REWARDS): Daily Bonus, Ads, Tasks, Leaderboard & Payout Sync
+const API_NODES = {
+  core: "https://security-domen-4cea.mh3755904.workers.dev",
+  rewards: "https://icy-unit-1ee7.mh3755904.workers.dev"
+};
 
-let preferredWorkerIdx = 0;
-try {
-  preferredWorkerIdx = Number(sessionStorage.getItem("lw_worker_idx") || 0) || 0;
-} catch (e) {}
+const CORE_ENDPOINTS = new Set([
+  "/api/init-user",
+  "/api/verify-start",
+  "/api/spin",
+  "/api/wallet",
+  "/api/withdraw"
+]);
 
-function getActiveWorkerUrls() {
-  const fromConfig = Array.isArray(CONFIG?.workerUrls) ? CONFIG.workerUrls : [];
-  const merged = [...WORKER_URLS, ...fromConfig]
-    .map(u => String(u || "").trim().replace(/\/+$/, ""))
-    .filter(u => /^https?:\/\//i.test(u) && !u.includes("YOUR-SECOND-WORKER"));
+const inFlightRequests = new Map();
 
-  const unique = Array.from(new Set(merged));
-  if (unique.length > 1 && preferredWorkerIdx > 0 && preferredWorkerIdx < unique.length) {
-    const preferred = unique[preferredWorkerIdx];
-    return [preferred, ...unique.filter((_, idx) => idx !== preferredWorkerIdx)];
-  }
-  return unique;
+function normalizeBaseUrl(url) {
+  const clean = String(url || "").trim().replace(/\/+$/, "");
+  return /^https?:\/\//i.test(clean) && !clean.includes("YOUR-SECOND-WORKER") ? clean : "";
 }
 
-async function fetchWithTimeout(url, options, timeoutMs = 6500) {
+function getSplitApiTargets(endpoint) {
+  const cfgNodes = CONFIG?.apiNodes || {};
+  const coreUrl = normalizeBaseUrl(cfgNodes.core || API_NODES.core);
+  const rewardsUrl = normalizeBaseUrl(cfgNodes.rewards || API_NODES.rewards);
+  const extraUrls = Array.isArray(CONFIG?.workerUrls) ? CONFIG.workerUrls.map(normalizeBaseUrl).filter(Boolean) : [];
+
+  const isCoreRoute = CORE_ENDPOINTS.has(endpoint);
+  const primaryNode = isCoreRoute ? "core" : "rewards";
+  const primaryUrl = isCoreRoute ? coreUrl : rewardsUrl;
+  const secondaryUrl = isCoreRoute ? rewardsUrl : coreUrl;
+
+  const ordered = [primaryUrl, secondaryUrl, ...extraUrls].filter(Boolean);
+  return {
+    node: primaryNode,
+    urls: Array.from(new Set(ordered))
+  };
+}
+
+function generateRequestNonce() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    if (window.crypto && typeof window.crypto.getRandomValues === "function") {
+      const arr = new Uint8Array(16);
+      window.crypto.getRandomValues(arr);
+      return Array.from(arr, b => b.toString(16).padStart(2, "0")).join("");
+    }
+  } catch (e) {}
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = 7000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -54,60 +83,82 @@ async function fetchWithTimeout(url, options, timeoutMs = 6500) {
   }
 }
 
-async function callApi(endpoint, body = {}) {
-  const urls = getActiveWorkerUrls();
+async function callApi(endpoint, body = {}, options = {}) {
+  if (!tg?.initData) {
+    throw new Error("Telegram authentication required. Please relaunch from bot.");
+  }
+
+  const lockKey = options.lockKey || endpoint;
+  if (!options.allowConcurrent && inFlightRequests.has(lockKey)) {
+    throw new Error("Please wait, previous request is still processing...");
+  }
+
+  const { node, urls } = getSplitApiTargets(endpoint);
   if (urls.length === 0) {
     throw new Error("Backend API URL is not configured.");
   }
 
-  let lastError = null;
+  const nonce = generateRequestNonce();
+  const reqTs = String(getServerNow());
 
-  for (let i = 0; i < urls.length; i++) {
-    const baseUrl = urls[i];
-    let res;
+  const runRequest = (async () => {
+    let lastError = null;
 
-    try {
-      res = await fetchWithTimeout(`${baseUrl}${endpoint}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Telegram-Init-Data": tg?.initData || ""
-        },
-        body: JSON.stringify(body)
-      }, 6500);
-    } catch (err) {
-      lastError = new Error(
-        err?.name === "AbortError"
-          ? "Server response timed out. Retrying..."
-          : "Connection failed. Please check your internet."
-      );
-      if (i < urls.length - 1) continue;
-      throw lastError;
+    for (let i = 0; i < urls.length; i++) {
+      const baseUrl = urls[i];
+      let res;
+
+      try {
+        res = await fetchWithTimeout(`${baseUrl}${endpoint}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Telegram-Init-Data": tg.initData,
+            "X-Request-Id": nonce,
+            "X-Request-Ts": reqTs,
+            "X-Api-Node": node
+          },
+          body: JSON.stringify(body)
+        }, 7000);
+      } catch (err) {
+        lastError = new Error(
+          err?.name === "AbortError"
+            ? "Server response timed out. Please try again."
+            : "Network error. Please check your internet connection."
+        );
+        if (i < urls.length - 1) continue;
+        throw lastError;
+      }
+
+      const data = await res.json().catch(() => ({}));
+
+      // Never failover on security/validation rejections (400, 401, 403, 422)
+      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 422) {
+        throw new Error(data.error || "Security validation failed.");
+      }
+
+      // Failover only if split route is missing (404) or node is busy/down (429, 5xx)
+      if ((res.status === 404 || res.status === 429 || res.status >= 500) && i < urls.length - 1) {
+        lastError = new Error(data.error || "Switching API node...");
+        continue;
+      }
+
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Server request failed. Please try again.");
+      }
+
+      return data;
     }
 
-    const data = await res.json().catch(() => ({}));
+    throw lastError || new Error("Server request failed. Please try again.");
+  })();
 
-    // Failover on Cloudflare rate limit / 5xx / edge errors
-    if ((res.status === 429 || res.status >= 500 || res.status === 403) && i < urls.length - 1) {
-      lastError = new Error(data.error || "Server busy, switching mirror...");
-      continue;
-    }
-
-    if (!res.ok || !data.ok) {
-      throw new Error(data.error || "Server request failed. Please try again.");
-    }
-
-    // Remember healthy worker for faster next requests
-    const origIdx = WORKER_URLS.map(u => u.replace(/\/+$/, "")).indexOf(baseUrl);
-    if (origIdx >= 0) {
-      preferredWorkerIdx = origIdx;
-      try { sessionStorage.setItem("lw_worker_idx", String(origIdx)); } catch (e) {}
-    }
-
-    return data;
+  inFlightRequests.set(lockKey, runRequest);
+  try {
+    return await runRequest;
+  } finally {
+    inFlightRequests.delete(lockKey);
   }
-
-  throw lastError || new Error("Server request failed. Please try again.");
 }
 
 // =========================================================
@@ -128,6 +179,7 @@ const DEFAULT_SPIN_SEGMENTS = [
 
 const DEFAULT_CONFIG = {
   botUsername: "",
+  requireBotStart: true,
   adsgramBlockId: "",
   adsgramTaskBlockId: "",
   monetagZoneId: "",
@@ -179,8 +231,8 @@ if (tg) {
     if (typeof tg.disableVerticalSwipes === "function") {
       tg.disableVerticalSwipes();
     }
-    tg.setHeaderColor("#070c18");
-    tg.setBackgroundColor("#070c18");
+    tg.setHeaderColor("#060a14");
+    tg.setBackgroundColor("#060a14");
   } catch (e) {}
 }
 
@@ -190,6 +242,8 @@ const tgUser = (tg && tg.initData && tg.initDataUnsafe && tg.initDataUnsafe.user
 
 const USER_ID = tgUser ? String(tgUser.id) : null;
 const userRef = USER_ID ? db.ref(`users/${USER_ID}`) : null;
+const INITIAL_START_PARAM = String(tg?.initDataUnsafe?.start_param || "").trim();
+const PENDING_REF_CODE = INITIAL_START_PARAM.startsWith("ref_") ? INITIAL_START_PARAM : "";
 
 let serverTimeOffset = 0;
 db.ref(".info/serverTimeOffset").on("value", (snap) => {
@@ -230,6 +284,7 @@ let userData = {
   totalTasks: 0,
   referCount: 0,
   referredBy: null,
+  botStarted: undefined,
   isBanned: false,
   lastDailyClaim: 0,
   lastResetDate: "",
@@ -246,19 +301,31 @@ let isFirebaseLoaded = false;
 let isSpinning = false;
 let isWithdrawing = false;
 let isAdsterraRunning = false;
+let isAdsgramRunning = false;
+let isMonetagRunning = false;
+let isTgTaskRunning = false;
 let runningDynamicTasks = {};
 let currentWheelDeg = 0;
 let activeLeaderboardTab = "ton";
 let cachedLeaderboardUsers = [];
 let cachedPublicPayouts = [];
+let cachedAllPaidPayouts = [];
+let cachedPaymentLeaderboard = [];
+let totalCommunityPaidTon = 0;
+let totalCommunityPaidCount = 0;
 let firebaseRootTasks = [];
 let cachedMergedTasks = [];
 let adsgramController = null;
 let loadedMonetagZone = "";
 let loadedBannerKey = "";
 let tonUsdPrice = 0;
-let lastDrawnSegmentsSig = "";
 let renderRafId = null;
+
+let isConfigListening = false;
+let isTasksListening = false;
+let isLeaderboardListening = false;
+let isPayoutsListening = false;
+let isUserListening = false;
 
 let tonConnectInitialized = false;
 let tonConnectUI = null;
@@ -299,14 +366,14 @@ function playWheelTickSound() {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(760, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(210, ctx.currentTime + 0.032);
+    osc.frequency.setValueAtTime(780, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(220, ctx.currentTime + 0.03);
     gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.035);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.034);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.04);
+    osc.stop(ctx.currentTime + 0.038);
   } catch (e) {}
 }
 
@@ -368,11 +435,11 @@ function launchConfetti() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   const colors = ["#38bdf8", "#fbbf24", "#34d399", "#a78bfa", "#f472b6", "#ffffff"];
-  const particles = Array.from({ length: 58 }, () => ({
+  const particles = Array.from({ length: 64 }, () => ({
     x: window.innerWidth / 2 + (Math.random() - 0.5) * 60,
     y: window.innerHeight * 0.42,
-    vx: (Math.random() - 0.5) * 12,
-    vy: (Math.random() * -11) - 4,
+    vx: (Math.random() - 0.5) * 13,
+    vy: (Math.random() * -12) - 4,
     size: Math.random() * 6 + 4,
     rot: Math.random() * Math.PI * 2,
     vRot: (Math.random() - 0.5) * 0.25,
@@ -484,7 +551,7 @@ function renderUsdEstimates() {
 }
 
 // =========================================================
-// 8. Instant Zero-Lag Cache & Fast Loader
+// 8. Instant Zero-Lag Cache, Super Spin Getup Styles & Overlays
 // =========================================================
 const loaderStartTime = Date.now();
 let loaderHideScheduled = false;
@@ -606,15 +673,197 @@ function injectDynamicStylesAndOverlays() {
         0% { transform: rotate(0deg); }
         100% { transform: rotate(360deg); }
       }
+
+      /* ===== SPIN SUPER GETUP (LUXURY PRO DESIGN) ===== */
+      .spin-hero-card.super-getup {
+        background:
+          radial-gradient(circle at 50% 0%, rgba(251, 191, 36, 0.16), transparent 45%),
+          radial-gradient(circle at 15% 40%, rgba(56, 189, 248, 0.18), transparent 52%),
+          radial-gradient(circle at 85% 40%, rgba(139, 92, 246, 0.16), transparent 52%),
+          rgba(12, 20, 38, 0.9);
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        border-top: 1px solid rgba(251, 191, 36, 0.42);
+        box-shadow: 0 20px 44px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        position: relative;
+        overflow: hidden;
+      }
+      .spin-pro-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .spin-pro-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 800;
+        letter-spacing: 0.6px;
+        text-transform: uppercase;
+        color: #fde047;
+        background: linear-gradient(90deg, rgba(251, 191, 36, 0.18), rgba(245, 158, 11, 0.1));
+        border: 1px solid rgba(251, 191, 36, 0.42);
+      }
+      .spin-live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #34d399;
+        box-shadow: 0 0 8px #34d399;
+        animation: pulseLiveDot 1.4s ease-in-out infinite;
+      }
+      @keyframes pulseLiveDot {
+        0%, 100% { transform: scale(1); opacity: 1; }
+        50% { transform: scale(1.35); opacity: 0.65; }
+      }
+      .super-getup .wheel-outer-ring {
+        background: conic-gradient(from 0deg, #fde047, #38bdf8, #a78bfa, #34d399, #f59e0b, #fde047);
+        box-shadow:
+          0 0 42px rgba(56, 189, 248, 0.42),
+          0 0 22px rgba(251, 191, 36, 0.25),
+          inset 0 0 16px rgba(0, 0, 0, 0.72);
+      }
+      .super-getup .wheel-hub {
+        background: radial-gradient(circle at 30% 30%, #fef08a, #f59e0b 68%, #b45309);
+        border: 4px solid #060a14;
+        box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.6), 0 6px 18px rgba(251, 191, 36, 0.55);
+      }
+      .btn-spin-ready {
+        background: linear-gradient(135deg, #fde047 0%, #f97316 52%, #ec4899 100%);
+        color: #ffffff;
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 10px 26px rgba(249, 115, 22, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.42);
+        animation: spinBtnGlow 2.2s ease-in-out infinite;
+      }
+      @keyframes spinBtnGlow {
+        0%, 100% { box-shadow: 0 8px 22px rgba(249, 115, 22, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
+        50% { box-shadow: 0 10px 30px rgba(251, 191, 36, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.55); }
+      }
+      .spin-quick-stats {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 7px;
+        margin-bottom: 16px;
+      }
+      .spin-qstat-box {
+        background: rgba(6, 10, 20, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        border-radius: 12px;
+        padding: 8px 6px;
+        text-align: center;
+      }
+      .spin-qstat-val {
+        font-size: 13px;
+        font-weight: 800;
+        color: #f8fafc;
+        font-variant-numeric: tabular-nums;
+      }
+      .spin-qstat-lbl {
+        font-size: 10px;
+        color: #94a3b8;
+        margin-top: 2px;
+        font-weight: 600;
+      }
       .wheel-pointer.tick-wobble {
-        animation: pointerWobble 0.12s ease-out;
+        animation: pointerWobble 0.11s ease-out;
         transform-origin: top center;
       }
       @keyframes pointerWobble {
         0% { transform: translateX(-50%) rotate(0deg); }
-        45% { transform: translateX(-50%) rotate(-15deg); }
+        45% { transform: translateX(-50%) rotate(-16deg); }
         100% { transform: translateX(-50%) rotate(0deg); }
       }
+
+      /* ===== PAYMENT LEADERBOARD & 3-TAB STYLES ===== */
+      .lb-tabs.three-tabs {
+        grid-template-columns: repeat(3, 1fr);
+      }
+      .lb-tabs.three-tabs .lb-tab-btn {
+        font-size: 11px;
+        padding: 9px 6px;
+      }
+      .payout-summary-banner {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 12px;
+      }
+      .payout-sum-card {
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(14, 165, 233, 0.12));
+        border: 1px solid rgba(52, 211, 153, 0.35);
+        border-radius: 14px;
+        padding: 10px 12px;
+        text-align: center;
+      }
+      .payout-sum-val {
+        font-size: 15px;
+        font-weight: 800;
+        color: #34d399;
+        font-variant-numeric: tabular-nums;
+      }
+      .payout-sum-lbl {
+        font-size: 10.5px;
+        color: #cbd5e1;
+        margin-top: 2px;
+        font-weight: 600;
+      }
+
+      /* ===== BOT START GATE OVERLAY ===== */
+      #botStartGateOverlay {
+        position: fixed;
+        inset: 0;
+        background:
+          radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.2), transparent 45%),
+          radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.16), transparent 45%),
+          rgba(6, 10, 20, 0.96);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        z-index: 9998;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+      }
+      .bot-gate-card {
+        width: 100%;
+        max-width: 370px;
+        background: linear-gradient(180deg, rgba(20, 31, 56, 0.96), rgba(11, 18, 34, 0.98));
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        border-top: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 24px;
+        padding: 26px 20px;
+        text-align: center;
+        box-shadow: 0 24px 54px rgba(0, 0, 0, 0.65);
+      }
+      .bot-gate-icon {
+        width: 68px;
+        height: 68px;
+        margin: 0 auto 14px;
+        border-radius: 22px;
+        background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(16, 185, 129, 0.22));
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        color: #38bdf8;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .bot-gate-steps {
+        text-align: left;
+        background: rgba(6, 10, 20, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        border-radius: 14px;
+        padding: 12px 14px;
+        margin: 14px 0 18px;
+        font-size: 12px;
+        color: #cbd5e1;
+        line-height: 1.65;
+      }
+
+      /* ===== STANDARD ENHANCEMENTS ===== */
       .notice-pro-wrap { display: flex; align-items: flex-start; gap: 10px; }
       .notice-pro-icon {
         width: 28px; height: 28px; border-radius: 9px;
@@ -791,7 +1040,126 @@ if (SHOW_ENTRY_LOADER) {
 }
 
 // =========================================================
-// 9. SPA + MPA Hybrid Tab Navigation
+// 9. Bot Start Gate (Required Before Working on Referral Join)
+// =========================================================
+function isBotStartGateRequired() {
+  if (!USER_ID || !isFirebaseLoaded) return false;
+  if (userData.isBanned || CONFIG.maintenanceMode) return false;
+
+  const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
+  if (!botUsername) return false;
+
+  // Explicit false from backend means user hasn't pressed /start in bot yet
+  if (userData.botStarted === false) return true;
+
+  // Arrived via referral link and hasn't verified bot /start yet
+  if (PENDING_REF_CODE && userData.botStarted !== true) return true;
+
+  // New user (0 spins played & 0 referrals) when requireBotStart is enabled
+  if (CONFIG.requireBotStart && userData.botStarted !== true && Number(userData.totalSpins || 0) === 0 && !userData.lastDailyClaim) {
+    return true;
+  }
+
+  return false;
+}
+
+function syncBotStartGateOverlay() {
+  const existing = document.getElementById("botStartGateOverlay");
+  const shouldGate = isBotStartGateRequired();
+
+  if (!shouldGate) {
+    if (existing) existing.remove();
+    return;
+  }
+
+  if (existing || !document.body) return;
+
+  const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
+  const refArg = PENDING_REF_CODE || (userData.referredBy ? `ref_${userData.referredBy}` : "start");
+
+  const gate = document.createElement("div");
+  gate.id = "botStartGateOverlay";
+  gate.innerHTML = `
+    <div class="bot-gate-card">
+      <div class="bot-gate-icon">
+        <svg width="32" height="32" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
+      </div>
+      <h2 style="font-size:18px; font-weight:800; color:#f8fafc; margin-bottom:6px;">Start Bot to Activate</h2>
+      <p style="font-size:12.5px; color:#94a3b8; line-height:1.5;">
+        Before you can spin or earn rewards, please start <strong style="color:#38bdf8;">@${escapeHtml(botUsername)}</strong> in Telegram first.
+      </p>
+      <div class="bot-gate-steps">
+        <div><strong>Step 1:</strong> Tap <strong>"Open Bot & Press Start"</strong> below.</div>
+        <div><strong>Step 2:</strong> Press the <strong>START</strong> button inside the bot chat.</div>
+        <div><strong>Step 3:</strong> Come back and tap <strong>"Verify & Unlock"</strong>.</div>
+      </div>
+      <button type="button" class="btn btn-primary" style="margin-bottom:10px;" onclick="openBotForStart('${escapeHtml(refArg)}')">
+        1. Open Bot & Press Start
+      </button>
+      <button type="button" id="btnVerifyBotStart" class="btn btn-accent" onclick="verifyBotStartStatus()">
+        2. Verify & Unlock App
+      </button>
+    </div>
+  `;
+  document.body.appendChild(gate);
+}
+
+function openBotForStart(startArg = "start") {
+  haptic("medium");
+  const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
+  if (!botUsername) return showToast("Bot username is not configured.");
+  const url = `https://t.me/${botUsername}?start=${encodeURIComponent(startArg)}`;
+  if (tg && tg.openTelegramLink) tg.openTelegramLink(url);
+  else window.open(url, "_blank");
+}
+
+async function verifyBotStartStatus() {
+  haptic("medium");
+  const btn = document.getElementById("btnVerifyBotStart");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = "Checking...";
+  }
+
+  try {
+    // 1. Check via Core Worker API (/api/verify-start)
+    let verified = false;
+    try {
+      const res = await callApi("/api/verify-start", { startParam: PENDING_REF_CODE });
+      if (res && res.botStarted) verified = true;
+    } catch (apiErr) {
+      // Fallback: check Firebase user node directly if /api/verify-start isn't added yet
+      if (userRef) {
+        const snap = await userRef.child("botStarted").once("value");
+        if (snap.val() === true) verified = true;
+      }
+      if (!verified && !/not found/i.test(apiErr.message || "")) {
+        throw apiErr;
+      }
+    }
+
+    if (verified) {
+      userData.botStarted = true;
+      saveUiCache();
+      syncBotStartGateOverlay();
+      playWinChime();
+      showToast("Account activated! Welcome to LuckyWheel TON.");
+      renderAll();
+    } else {
+      showToast("Bot not started yet! Please press START in the bot chat first.");
+    }
+  } catch (err) {
+    showToast(err.message || "Could not verify bot start status.");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerText = "2. Verify & Unlock App";
+    }
+  }
+}
+
+// =========================================================
+// 10. SPA + MPA Hybrid Tab Navigation
 // =========================================================
 function switchTab(tabId) {
   const targetSection = document.getElementById(`view-${tabId}`);
@@ -814,7 +1182,7 @@ function switchTab(tabId) {
 }
 
 // =========================================================
-// 10. Helpers & Clean Vector SVG Icons
+// 11. Helpers & Clean Vector SVG Icons
 // =========================================================
 function haptic(type = "light") {
   try { tg?.HapticFeedback?.impactOccurred(type); } catch (e) {}
@@ -930,6 +1298,8 @@ function getDynamicTaskIconMeta(iconKey, taskUrl = "", taskType = "") {
 
 function renderBlockedScreen(title, message) {
   hideSpinLoader(true);
+  const gate = document.getElementById("botStartGateOverlay");
+  if (gate) gate.remove();
   const main = document.querySelector("main.container");
   const nav = document.querySelector("nav.bottom-nav");
   if (nav) nav.style.display = "none";
@@ -947,7 +1317,7 @@ function renderBlockedScreen(title, message) {
 }
 
 // =========================================================
-// 11. Firebase Config & Promote Telegram Channel / Bot Tasks
+// 12. Firebase Config & Promote Telegram Channel / Bot Tasks
 // =========================================================
 function normalizeTaskUrl(rawUrl) {
   let u = String(rawUrl || "").trim();
@@ -1037,6 +1407,7 @@ function applyFirebaseConfig(remote) {
     return;
   }
 
+  syncBotStartGateOverlay();
   initAdsgramSdk();
   initAdsgramTaskWidget();
   initMonetagSdk();
@@ -1047,6 +1418,9 @@ function applyFirebaseConfig(remote) {
 }
 
 function initFirebaseConfigListener() {
+  if (isConfigListening) return;
+  isConfigListening = true;
+
   db.ref("config").on("value", (snap) => {
     applyFirebaseConfig(snap.exists() ? snap.val() : DEFAULT_CONFIG);
     hideSpinLoader();
@@ -1058,6 +1432,9 @@ function initFirebaseConfigListener() {
 }
 
 function initDynamicTasksListener() {
+  if (isTasksListening) return;
+  isTasksListening = true;
+
   db.ref("tasks").on("value", (snap) => {
     firebaseRootTasks = snap.exists() ? normalizeTaskList(snap.val(), "fb") : [];
     rebuildMergedTasks();
@@ -1071,14 +1448,15 @@ function initDynamicTasksListener() {
 }
 
 // =========================================================
-// 12. Secure User Init & Live Sync (Non-Blocking)
+// 13. Secure User Init & Live Sync (Core API Node)
 // =========================================================
 function subscribeUserLiveUpdates() {
-  if (!userRef) return;
+  if (!userRef || isUserListening) return;
+  isUserListening = true;
 
   userRef.on("value", (snap) => {
     if (!snap.exists()) {
-      callApi("/api/init-user").catch(() => {});
+      callApi("/api/init-user", { startParam: INITIAL_START_PARAM }).catch(() => {});
       return;
     }
 
@@ -1091,6 +1469,7 @@ function subscribeUserLiveUpdates() {
       totalTonEarned: roundTon(val.totalTonEarned || 0),
       totalSpins: Number(val.totalSpins || 0),
       referCount: Number(val.referCount || 0),
+      botStarted: val.botStarted,
       isBanned: Boolean(val.isBanned),
       dailyCounts: {
         adsgram: Number(val.dailyCounts?.adsgram || 0),
@@ -1124,6 +1503,8 @@ function subscribeUserLiveUpdates() {
       return;
     }
 
+    syncBotStartGateOverlay();
+
     if (!CONFIG.maintenanceMode && !isSpinning) {
       scheduleRenderAll();
     }
@@ -1133,7 +1514,6 @@ function subscribeUserLiveUpdates() {
 async function initUserInFirebase() {
   if (!USER_ID || !userRef) return;
 
-  // Start real-time listener immediately (parallel)
   subscribeUserLiveUpdates();
 
   const todayUtc = getTodayUtcStr();
@@ -1142,12 +1522,17 @@ async function initUserInFirebase() {
     alreadyInitedToday =
       sessionStorage.getItem("spinton_inited_uid") === USER_ID &&
       sessionStorage.getItem("spinton_inited_date") === todayUtc &&
-      userData.lastResetDate === todayUtc;
+      userData.lastResetDate === todayUtc &&
+      !PENDING_REF_CODE &&
+      userData.botStarted === true;
   } catch (e) {}
 
   if (!alreadyInitedToday) {
     try {
-      await callApi("/api/init-user");
+      await callApi("/api/init-user", {
+        startParam: INITIAL_START_PARAM,
+        referredBy: PENDING_REF_CODE ? PENDING_REF_CODE.replace(/^ref_/, "") : ""
+      });
       try {
         sessionStorage.setItem("spinton_inited_uid", USER_ID);
         sessionStorage.setItem("spinton_inited_date", todayUtc);
@@ -1160,7 +1545,7 @@ async function initUserInFirebase() {
 }
 
 // =========================================================
-// 13. Smooth Throttled Renderers
+// 14. Smooth Throttled Renderers
 // =========================================================
 function scheduleRenderAll() {
   if (renderRafId) return;
@@ -1363,6 +1748,24 @@ function renderHomePage() {
       taskWidget.parentElement.style.display = CONFIG.adsgramTaskBlockId ? "block" : "none";
     }
 
+    const btnAdsgram = document.getElementById("btnAdsgram");
+    if (btnAdsgram && !isAdsgramRunning) {
+      btnAdsgram.disabled = userData.dailyCounts.adsgram >= CONFIG.limits.adsgram;
+      btnAdsgram.innerText = userData.dailyCounts.adsgram >= CONFIG.limits.adsgram ? "Limit" : "Watch Ad";
+    }
+
+    const btnMonetag = document.getElementById("btnMonetag");
+    if (btnMonetag && !isMonetagRunning) {
+      btnMonetag.disabled = userData.dailyCounts.monetag >= CONFIG.limits.monetag;
+      btnMonetag.innerText = userData.dailyCounts.monetag >= CONFIG.limits.monetag ? "Limit" : "Watch Ad";
+    }
+
+    const btnAdsterra = document.getElementById("btnAdsterra");
+    if (btnAdsterra && !isAdsterraRunning) {
+      btnAdsterra.disabled = userData.dailyCounts.adsterra >= CONFIG.limits.adsterra;
+      btnAdsterra.innerText = userData.dailyCounts.adsterra >= CONFIG.limits.adsterra ? "Limit" : "Visit";
+    }
+
     const btnTg = document.getElementById("btnTgJoin");
     if (btnTg) {
       const tgRow = btnTg.closest(".task-item");
@@ -1370,7 +1773,7 @@ function renderHomePage() {
       if (userData.completedSocial["tg_channel"]) {
         btnTg.disabled = true;
         btnTg.innerText = "Done";
-      } else {
+      } else if (!isTgTaskRunning) {
         btnTg.disabled = false;
         btnTg.innerText = "Join";
       }
@@ -1410,7 +1813,7 @@ function renderPrizeOddsCard() {
   oddsCard.innerHTML = `
     <div class="section-title">
       <span>Prize Pool & Win Odds</span>
-      <span style="font-size:11px; color:var(--text-muted);">Transparent Rates</span>
+      <span style="font-size:11px; color:var(--text-muted);">Fair RNG Rates</span>
     </div>
     <div class="odds-grid">${rowsHtml}</div>
   `;
@@ -1420,30 +1823,67 @@ function renderSpinPage() {
   const spinCountEl = document.getElementById("spinPageSpins");
   if (!spinCountEl) return;
 
+  const spinHero = document.querySelector(".spin-hero-card");
+  if (spinHero) {
+    spinHero.classList.add("super-getup");
+
+    if (!document.getElementById("spinProHeader")) {
+      const proHeader = document.createElement("div");
+      proHeader.id = "spinProHeader";
+      proHeader.className = "spin-pro-header";
+      proHeader.innerHTML = `
+        <span class="spin-pro-badge"><span class="spin-live-dot"></span> Super TON Wheel</span>
+        <button type="button" id="soundToggleBtn" class="sound-toggle-btn" onclick="toggleSoundMute()"></button>
+      `;
+      spinHero.insertBefore(proHeader, spinHero.firstChild);
+      updateSoundToggleBtn();
+    }
+
+    if (!document.getElementById("spinQuickStats")) {
+      const statsRow = spinHero.querySelector(".spin-stats-row");
+      const quickStats = document.createElement("div");
+      quickStats.id = "spinQuickStats";
+      quickStats.className = "spin-quick-stats";
+      quickStats.innerHTML = `
+        <div class="spin-qstat-box">
+          <div class="spin-qstat-val" style="color:#fde047;" id="qStatSpins">0</div>
+          <div class="spin-qstat-lbl">Spins Left</div>
+        </div>
+        <div class="spin-qstat-box">
+          <div class="spin-qstat-val" style="color:#7dd3fc;" id="qStatWonTon">0.0000</div>
+          <div class="spin-qstat-lbl">Total Won TON</div>
+        </div>
+        <div class="spin-qstat-box">
+          <div class="spin-qstat-val" style="color:#34d399;" id="qStatTotalSpins">0</div>
+          <div class="spin-qstat-lbl">Total Spins</div>
+        </div>
+      `;
+      if (statsRow) statsRow.insertAdjacentElement("afterend", quickStats);
+    }
+  }
+
   spinCountEl.innerText = userData.spins || 0;
   document.getElementById("spinPageTon").innerText = roundTon(userData.tonBalance).toFixed(4);
 
-  const statsRow = document.querySelector(".spin-stats-row");
-  if (statsRow && !document.getElementById("soundToggleBtn")) {
-    const soundBtn = document.createElement("button");
-    soundBtn.type = "button";
-    soundBtn.id = "soundToggleBtn";
-    soundBtn.className = "sound-toggle-btn";
-    soundBtn.onclick = toggleSoundMute;
-    statsRow.appendChild(soundBtn);
-    updateSoundToggleBtn();
-  }
+  const qSpins = document.getElementById("qStatSpins");
+  const qWon = document.getElementById("qStatWonTon");
+  const qTotal = document.getElementById("qStatTotalSpins");
+  if (qSpins) qSpins.innerText = userData.spins || 0;
+  if (qWon) qWon.innerText = roundTon(userData.totalTonEarned ?? userData.tonBalance).toFixed(4);
+  if (qTotal) qTotal.innerText = userData.totalSpins || 0;
 
   const btnSpin = document.getElementById("btnSpinNow");
   const btnNeed = document.getElementById("btnNeedSpins");
   if (!isSpinning && btnSpin) {
     if ((userData.spins || 0) <= 0) {
       btnSpin.disabled = true;
+      btnSpin.classList.remove("btn-spin-ready");
       btnSpin.innerText = "No Spins Left — Earn Free Spins";
       if (btnNeed) btnNeed.style.display = "flex";
     } else {
       btnSpin.disabled = false;
-      btnSpin.innerText = "Spin Wheel (1 Spin)";
+      btnSpin.classList.add("btn-spin-ready");
+      btnSpin.innerText = "SPIN & WIN TON (1 Spin)";
       if (btnNeed) btnNeed.style.display = "none";
     }
   }
@@ -1479,7 +1919,8 @@ function renderReferPage() {
 
   const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
   if (botUsername && USER_ID) {
-    referLinkBox.innerText = `https://t.me/${botUsername}?startapp=ref_${USER_ID}`;
+    // Must open Bot with ?start=ref_ID so referred users press Start first before playing
+    referLinkBox.innerText = `https://t.me/${botUsername}?start=ref_${USER_ID}`;
   } else {
     referLinkBox.innerText = "Referral link unavailable. Bot username not set.";
   }
@@ -1521,7 +1962,7 @@ function renderReferPage() {
         <p style="font-size:12px; color:var(--text-muted); text-align:center; padding:6px 0;">
           ${(userData.referCount || 0) > 0
             ? `You have ${userData.referCount} verified referral${userData.referCount === 1 ? "" : "s"}.`
-            : "No friends invited yet. Share your link above to earn bonus spins!"}
+            : "No friends invited yet. Friends must press Start in the bot via your link."}
         </p>
       `;
     }
@@ -1671,12 +2112,62 @@ function renderAll() {
 }
 
 // =========================================================
-// 14. Public Verified Payouts
+// 15. Verified Payouts & Payment Leaderboard Aggregation
 // =========================================================
-function loadPublicPayoutsData() {
-  if (!document.getElementById("publicPayoutsList") && !document.getElementById("withdrawHistoryList")) return;
+function rebuildPaymentLeaderboard() {
+  const userNameMap = new Map();
+  cachedLeaderboardUsers.forEach(u => userNameMap.set(String(u.id), u));
 
-  db.ref("withdraws").limitToLast(30).on("value", (snap) => {
+  const aggMap = new Map();
+  let totalTon = 0;
+
+  cachedAllPaidPayouts.forEach(w => {
+    const uid = String(w.userId || "");
+    const amt = roundTon(w.tonAmount || 0);
+    if (!uid || amt <= 0) return;
+
+    totalTon = roundTon(totalTon + amt);
+    const lbMatch = userNameMap.get(uid);
+    const displayName = w.userName || w.name || lbMatch?.name || maskUserId(uid);
+    const username = w.username || lbMatch?.username || "";
+
+    if (!aggMap.has(uid)) {
+      aggMap.set(uid, {
+        id: uid,
+        name: displayName,
+        username: username,
+        totalPaidTon: 0,
+        payoutCount: 0,
+        lastPaidAt: 0,
+        lastAddress: w.tonAddress || ""
+      });
+    }
+
+    const entry = aggMap.get(uid);
+    entry.totalPaidTon = roundTon(entry.totalPaidTon + amt);
+    entry.payoutCount += 1;
+    if ((w.createdAt || 0) > entry.lastPaidAt) {
+      entry.lastPaidAt = w.createdAt || 0;
+      entry.lastAddress = w.tonAddress || entry.lastAddress;
+    }
+  });
+
+  totalCommunityPaidTon = totalTon;
+  totalCommunityPaidCount = cachedAllPaidPayouts.length;
+  cachedPaymentLeaderboard = Array.from(aggMap.values()).sort((a, b) => {
+    if (b.totalPaidTon !== a.totalPaidTon) return b.totalPaidTon - a.totalPaidTon;
+    return b.payoutCount - a.payoutCount;
+  });
+}
+
+function loadPublicPayoutsData() {
+  const hasWithdrawEl = Boolean(document.getElementById("publicPayoutsList") || document.getElementById("withdrawHistoryList"));
+  const hasLeaderboardEl = Boolean(document.getElementById("leaderboardList"));
+  if (!hasWithdrawEl && !hasLeaderboardEl) return;
+  if (isPayoutsListening) return;
+  isPayoutsListening = true;
+
+  db.ref("withdraws").limitToLast(200).on("value", (snap) => {
     const payouts = [];
     snap.forEach(child => {
       const w = child.val();
@@ -1685,8 +2176,13 @@ function loadPublicPayoutsData() {
       }
     });
     payouts.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    cachedAllPaidPayouts = payouts;
     cachedPublicPayouts = payouts.slice(0, 15);
+    rebuildPaymentLeaderboard();
     renderPublicPayoutsUI();
+    if (document.getElementById("leaderboardList") && activeLeaderboardTab === "payouts") {
+      renderLeaderboardUI();
+    }
   }, (err) => {
     console.error("Public Payouts Load Error:", err);
   });
@@ -1748,7 +2244,7 @@ function renderPublicPayoutsUI() {
 }
 
 // =========================================================
-// 15. Daily Bonus, Ads & Promote Channel/Bot Tasks
+// 16. Daily Bonus, Ads & Promote Channel/Bot Tasks (Rewards API)
 // =========================================================
 async function claimDailyBonus() {
   haptic("medium");
@@ -1802,6 +2298,7 @@ function initMonetagSdk() {
 function watchAdsgramAd() {
   haptic();
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
+  if (isAdsgramRunning) return;
   if (userData.dailyCounts.adsgram >= CONFIG.limits.adsgram) {
     return showToast("Today's Adsgram ad limit reached.");
   }
@@ -1809,6 +2306,7 @@ function watchAdsgramAd() {
     return showToast("No video ads available right now. Try again later.");
   }
 
+  isAdsgramRunning = true;
   const btn = document.getElementById("btnAdsgram");
   btn.disabled = true;
   btn.innerText = "Loading...";
@@ -1817,14 +2315,15 @@ function watchAdsgramAd() {
     .then(() => showToast("Ad completed. Crediting your bonus spin..."))
     .catch(() => showToast("Please watch the full video ad to earn spins."))
     .finally(() => {
-      btn.disabled = false;
-      btn.innerText = "Watch Ad";
+      isAdsgramRunning = false;
+      renderHomePage();
     });
 }
 
 function watchMonetagAd() {
   haptic();
   if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
+  if (isMonetagRunning) return;
   if (userData.dailyCounts.monetag >= CONFIG.limits.monetag) {
     return showToast("Today's Monetag limit reached.");
   }
@@ -1835,6 +2334,7 @@ function watchMonetagAd() {
     return showToast("Ad is currently unavailable. Please try again shortly.");
   }
 
+  isMonetagRunning = true;
   const btn = document.getElementById("btnMonetag");
   btn.disabled = true;
   btn.innerText = "Loading...";
@@ -1843,6 +2343,7 @@ function watchMonetagAd() {
     .then(async () => {
       try {
         const res = await callApi("/api/task/monetag-claim");
+        playWinChime();
         showToast(`+${res.reward} bonus spin${res.reward !== 1 ? "s" : ""} added!`);
       } catch (apiErr) {
         showToast(apiErr.message || "Could not verify reward.");
@@ -1850,8 +2351,8 @@ function watchMonetagAd() {
     })
     .catch(() => showToast("Could not load ad. Please try again."))
     .finally(() => {
-      btn.disabled = false;
-      btn.innerText = "Watch Ad";
+      isMonetagRunning = false;
+      renderHomePage();
     });
 }
 
@@ -1876,7 +2377,7 @@ async function visitAdsterraLink() {
     await callApi("/api/task/adsterra-start");
   } catch (err) {
     isAdsterraRunning = false;
-    btn.disabled = false;
+    renderHomePage();
     return showToast(err.message);
   }
 
@@ -1891,19 +2392,19 @@ async function visitAdsterraLink() {
   const timer = setInterval(async () => {
     const elapsed = Date.now() - startTime;
     const remain = Math.max(0, Math.ceil((waitMs - elapsed) / 1000));
-    btn.innerText = `${remain}s...`;
+    if (btn) btn.innerText = `${remain}s...`;
 
     if (elapsed >= waitMs) {
       clearInterval(timer);
       try {
         const res = await callApi("/api/task/adsterra-claim");
+        playWinChime();
         showToast(`Visit completed. +${res.reward} spin${res.reward !== 1 ? "s" : ""} added.`);
       } catch (err) {
         showToast(err.message);
       } finally {
         isAdsterraRunning = false;
-        btn.disabled = false;
-        btn.innerText = "Visit";
+        renderHomePage();
       }
     }
   }, 1000);
@@ -1923,27 +2424,32 @@ function openExternalSmartUrl(url) {
 
 function completeSocialTask(taskId) {
   haptic();
-  if (!isFirebaseLoaded || !isConfigLoaded || userData.completedSocial[taskId]) return;
+  if (!isFirebaseLoaded || !isConfigLoaded || userData.completedSocial[taskId] || isTgTaskRunning) return;
 
   const channelUrl = normalizeTaskUrl(CONFIG.telegramChannelUrl);
   if (!channelUrl) {
     return showToast("Official channel task is currently unavailable.");
   }
 
+  isTgTaskRunning = true;
   openExternalSmartUrl(channelUrl);
 
   const btn = document.getElementById("btnTgJoin");
-  btn.disabled = true;
-  btn.innerText = "Verifying...";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = "Verifying...";
+  }
 
   setTimeout(async () => {
     try {
       const res = await callApi("/api/task/social-claim", { taskId });
+      playWinChime();
       showToast(`Channel task completed! +${res.reward} spin${res.reward !== 1 ? "s" : ""} added.`);
     } catch (err) {
-      btn.disabled = false;
-      btn.innerText = "Join";
       showToast(err.message);
+    } finally {
+      isTgTaskRunning = false;
+      renderHomePage();
     }
   }, 5000);
 }
@@ -1971,14 +2477,15 @@ function completeDynamicTask(taskId) {
 
   const timer = setInterval(async () => {
     remaining -= 1;
-    if (btn && remaining > 0) btn.innerText = `${remaining}s...`;
+    const liveBtn = document.getElementById(`dynTaskBtn_${taskId}`);
+    if (liveBtn && remaining > 0) liveBtn.innerText = `${remaining}s...`;
 
     if (remaining <= 0) {
       clearInterval(timer);
-      if (btn) btn.innerText = "Claiming...";
+      if (liveBtn) liveBtn.innerText = "Claiming...";
 
       try {
-        const res = await callApi("/api/task/social-claim", { taskId });
+        const res = await callApi("/api/task/social-claim", { taskId }, { lockKey: `social_${taskId}` });
         const rewardAmt = Number(res.reward || task.reward || 1);
         playWinChime();
         showWinModal(
@@ -2014,7 +2521,7 @@ function initAdsgramTaskWidget() {
 }
 
 // =========================================================
-// 16. Lucky Spin Wheel (60fps Angle-Synced Ticks & No Redundant Redraw)
+// 17. Lucky Spin Wheel (Super Getup Canvas + 60fps Synced Ticks)
 // =========================================================
 function drawWheelOnCanvas(canvas, force = false) {
   if (!canvas || SPIN_SEGMENTS.length === 0) return;
@@ -2043,9 +2550,9 @@ function drawWheelOnCanvas(canvas, force = false) {
     const endAngle = startAngle + sliceAngle;
     const baseColor = seg.color || "#2563eb";
 
-    const grad = ctx.createRadialGradient(cx, cy, 18, cx, cy, radius);
-    grad.addColorStop(0, "#0f172a");
-    grad.addColorStop(0.28, baseColor);
+    const grad = ctx.createRadialGradient(cx, cy, 16, cx, cy, radius);
+    grad.addColorStop(0, "#0b1222");
+    grad.addColorStop(0.24, baseColor);
     grad.addColorStop(1, baseColor);
 
     ctx.beginPath();
@@ -2055,8 +2562,20 @@ function drawWheelOnCanvas(canvas, force = false) {
     ctx.fillStyle = grad;
     ctx.fill();
 
+    // Subtle luxury glossy highlight on even slices
+    if (i % 2 === 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, radius - 3, startAngle, endAngle);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.06)";
+      ctx.fill();
+      ctx.restore();
+    }
+
     ctx.lineWidth = 1.6;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.3)";
     ctx.stroke();
 
     ctx.save();
@@ -2064,24 +2583,31 @@ function drawWheelOnCanvas(canvas, force = false) {
     ctx.rotate(startAngle + sliceAngle / 2);
     ctx.textAlign = "right";
     ctx.fillStyle = "#ffffff";
-    ctx.font = "700 11.5px 'Plus Jakarta Sans', 'Segoe UI', sans-serif";
-    ctx.shadowColor = "rgba(0, 0, 0, 0.75)";
+    ctx.font = "800 11.5px 'Plus Jakarta Sans', 'Segoe UI', sans-serif";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.8)";
     ctx.shadowBlur = 4;
     ctx.fillText(seg.label, radius - 18, 4);
     ctx.restore();
   }
 
+  // Inner metallic gold trim ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius - 12, 0, 2 * Math.PI);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = "rgba(253, 224, 71, 0.35)";
+  ctx.stroke();
+
   const bulbCount = count * 2;
   for (let j = 0; j < bulbCount; j++) {
     const angle = (j * 2 * Math.PI) / bulbCount;
-    const bx = cx + Math.cos(angle) * (radius - 7);
-    const by = cy + Math.sin(angle) * (radius - 7);
+    const bx = cx + Math.cos(angle) * (radius - 6.5);
+    const by = cy + Math.sin(angle) * (radius - 6.5);
 
     ctx.beginPath();
-    ctx.arc(bx, by, 2.3, 0, 2 * Math.PI);
+    ctx.arc(bx, by, 2.4, 0, 2 * Math.PI);
     ctx.fillStyle = j % 2 === 0 ? "#fde047" : "#7dd3fc";
     ctx.shadowColor = j % 2 === 0 ? "#fbbf24" : "#38bdf8";
-    ctx.shadowBlur = 6;
+    ctx.shadowBlur = 7;
     ctx.fill();
     ctx.shadowBlur = 0;
   }
@@ -2127,14 +2653,20 @@ async function spinWheel() {
 
   isSpinning = true;
   btnSpin.disabled = true;
+  btnSpin.classList.remove("btn-spin-ready");
   btnSpin.innerText = "Spinning...";
   if (resultBox) resultBox.classList.remove("show");
 
   let winIndex, winSeg;
   try {
     const res = await callApi("/api/spin");
-    winIndex = (res.winIndex >= 0 && res.winIndex < SPIN_SEGMENTS.length) ? res.winIndex : 0;
     winSeg = res.winSeg;
+    if (res.winIndex >= 0 && res.winIndex < SPIN_SEGMENTS.length) {
+      winIndex = res.winIndex;
+    } else {
+      const matched = SPIN_SEGMENTS.findIndex(s => s.label === winSeg?.label && Number(s.value) === Number(winSeg?.value));
+      winIndex = matched >= 0 ? matched : 0;
+    }
   } catch (err) {
     isSpinning = false;
     renderSpinPage();
@@ -2149,10 +2681,9 @@ async function spinWheel() {
 
   const maxJitter = Math.max(4, (sliceDeg / 2) - 4);
   const jitter = (Math.random() * (maxJitter * 2)) - maxJitter;
-  currentWheelDeg += (5 * 360) + delta + jitter;
+  currentWheelDeg += (6 * 360) + delta + jitter;
   canvas.style.transform = `rotate(${currentWheelDeg}deg)`;
 
-  // Real-time 60fps angle tracker for synced tick sound & pointer wobble
   let lastSector = -1;
   let lastTickAt = 0;
   function trackWheelTicks() {
@@ -2160,7 +2691,7 @@ async function spinWheel() {
     const angle = getElementRotationDeg(canvas);
     const sector = Math.floor(((angle + sliceDeg / 2) % 360) / sliceDeg);
     const now = performance.now();
-    if (sector !== lastSector && now - lastTickAt > 45) {
+    if (sector !== lastSector && now - lastTickAt > 42) {
       lastSector = sector;
       lastTickAt = now;
       hapticTick();
@@ -2172,34 +2703,36 @@ async function spinWheel() {
   requestAnimationFrame(trackWheelTicks);
 
   setTimeout(() => {
-    haptic("heavy");
-    playWinChime();
-    const isTonWin = winSeg.type === "ton";
+    try {
+      haptic("heavy");
+      playWinChime();
+      const isTonWin = winSeg?.type === "ton";
 
-    if (resultBox) {
-      resultBox.innerText = isTonWin
-        ? `Congratulations! You won ${winSeg.label}.`
-        : `Awesome! You received ${winSeg.label}.`;
-      resultBox.classList.add("show");
+      if (resultBox) {
+        resultBox.innerText = isTonWin
+          ? `Congratulations! You won ${winSeg.label}.`
+          : `Awesome! You received ${winSeg.label}.`;
+        resultBox.classList.add("show");
+      }
+
+      showWinModal(
+        isTonWin ? "TON Reward Won" : "Bonus Spins Won",
+        winSeg?.label || "Reward",
+        isTonWin
+          ? "Credited directly to your withdrawable TON balance."
+          : "Extra spins have been added to your spin balance.",
+        isTonWin ? getTonSvgIcon(36) : getUiIcon("wheel", 32),
+        true
+      );
+    } finally {
+      isSpinning = false;
+      renderAll();
     }
-
-    showWinModal(
-      isTonWin ? "TON Reward Won" : "Bonus Spins Won",
-      winSeg.label,
-      isTonWin
-        ? "Credited directly to your withdrawable TON balance."
-        : "Extra spins have been added to your spin balance.",
-      isTonWin ? getTonSvgIcon(36) : getUiIcon("wheel", 32),
-      true
-    );
-
-    isSpinning = false;
-    renderAll();
   }, 4300);
 }
 
 // =========================================================
-// 17. Fast Leaderboard (Limited Query — Never Freezes)
+// 18. Leaderboard & Payment Leaderboard (3 Tabs)
 // =========================================================
 function normalizeLeaderboardEntries(snap) {
   const users = [];
@@ -2221,47 +2754,192 @@ function normalizeLeaderboardEntries(snap) {
 
 function loadLeaderboardData() {
   const listEl = document.getElementById("leaderboardList");
-  if (!listEl) return;
+  if (!listEl || isLeaderboardListening) return;
+  isLeaderboardListening = true;
+
+  const handleLbUpdate = (snap) => {
+    cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
+    rebuildPaymentLeaderboard();
+    renderLeaderboardUI();
+  };
 
   db.ref("leaderboard").limitToLast(100).once("value", (lbSnap) => {
     if (lbSnap.exists()) {
-      db.ref("leaderboard").limitToLast(100).on("value", (snap) => {
-        cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
-        renderLeaderboardUI();
-      });
+      db.ref("leaderboard").limitToLast(100).on("value", handleLbUpdate);
       return;
     }
 
-    // Safe bounded fallback so large user bases never hang client
-    db.ref("users").limitToLast(100).on("value", (snap) => {
-      cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
-      renderLeaderboardUI();
-    }, () => {
+    db.ref("users").limitToLast(100).on("value", handleLbUpdate, () => {
       listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center; padding:16px 0;">Failed to load leaderboard.</p>`;
     });
   }, () => {
-    db.ref("users").limitToLast(100).on("value", (snap) => {
-      cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
-      renderLeaderboardUI();
-    }, () => {
+    db.ref("users").limitToLast(100).on("value", handleLbUpdate, () => {
       listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center; padding:16px 0;">Failed to load leaderboard.</p>`;
     });
   });
+}
+
+function ensurePaymentLeaderboardTabButton() {
+  const tabsWrap = document.querySelector(".lb-tabs");
+  if (!tabsWrap) return;
+
+  tabsWrap.classList.add("three-tabs");
+
+  if (!document.getElementById("tabLbPayouts")) {
+    const tonBtn = document.getElementById("tabLbTon");
+    const referBtn = document.getElementById("tabLbRefer");
+    if (tonBtn) tonBtn.innerText = "Top TON";
+    if (referBtn) referBtn.innerText = "Top Invites";
+
+    const payBtn = document.createElement("button");
+    payBtn.type = "button";
+    payBtn.id = "tabLbPayouts";
+    payBtn.className = "lb-tab-btn";
+    payBtn.innerText = "Top Payouts";
+    payBtn.onclick = () => switchLeaderboardTab("payouts");
+
+    if (referBtn) {
+      tabsWrap.insertBefore(payBtn, referBtn);
+    } else {
+      tabsWrap.appendChild(payBtn);
+    }
+  }
 }
 
 function switchLeaderboardTab(tab) {
   haptic();
   activeLeaderboardTab = tab;
   document.getElementById("tabLbTon")?.classList.toggle("active", tab === "ton");
+  document.getElementById("tabLbPayouts")?.classList.toggle("active", tab === "payouts");
   document.getElementById("tabLbRefer")?.classList.toggle("active", tab === "refer");
   renderLeaderboardUI();
 }
 
+function getMyTotalPaidStats() {
+  const hist = Object.values(userData.withdrawHistory || {});
+  let paidTon = 0;
+  let paidCount = 0;
+  hist.forEach(item => {
+    if (String(item?.status || "").toLowerCase() === "paid") {
+      paidTon = roundTon(paidTon + Number(item.tonAmount || 0));
+      paidCount += 1;
+    }
+  });
+  return { paidTon, paidCount };
+}
+
 function renderLeaderboardUI() {
+  ensurePaymentLeaderboardTabButton();
+
   const podiumEl = document.getElementById("lbPodium");
   const listEl = document.getElementById("leaderboardList");
   if (!podiumEl || !listEl) return;
 
+  const myRankText = document.getElementById("myRankText");
+  const myScoreLabel = document.getElementById("myScoreLabel");
+  const myScoreValue = document.getElementById("myScoreValue");
+
+  // Manage Payment Leaderboard Summary Banner
+  let payoutSummary = document.getElementById("payoutLeaderboardSummary");
+  if (activeLeaderboardTab === "payouts") {
+    if (!payoutSummary) {
+      payoutSummary = document.createElement("div");
+      payoutSummary.id = "payoutLeaderboardSummary";
+      payoutSummary.className = "payout-summary-banner";
+      podiumEl.insertAdjacentElement("beforebegin", payoutSummary);
+    }
+    payoutSummary.innerHTML = `
+      <div class="payout-sum-card">
+        <div class="payout-sum-val">${totalCommunityPaidTon.toFixed(4)} TON</div>
+        <div class="payout-sum-lbl">Total Paid Out</div>
+      </div>
+      <div class="payout-sum-card">
+        <div class="payout-sum-val" style="color:#7dd3fc;">${totalCommunityPaidCount}</div>
+        <div class="payout-sum-lbl">Verified Payouts</div>
+      </div>
+    `;
+  } else if (payoutSummary) {
+    payoutSummary.remove();
+  }
+
+  // ===== PAYMENT LEADERBOARD TAB =====
+  if (activeLeaderboardTab === "payouts") {
+    const sortedPaid = cachedPaymentLeaderboard;
+    const myIdx = sortedPaid.findIndex(u => u.id === USER_ID);
+    const myPaidStats = getMyTotalPaidStats();
+
+    if (myRankText && myScoreLabel && myScoreValue) {
+      myRankText.innerText = myIdx >= 0 ? `Rank: #${myIdx + 1}` : "Rank: #--";
+      myScoreLabel.innerText = "Your Paid Withdrawals";
+      myScoreValue.innerText = `${myPaidStats.paidTon.toFixed(4)} TON (${myPaidStats.paidCount})`;
+    }
+
+    if (sortedPaid.length === 0) {
+      podiumEl.innerHTML = "";
+      listEl.innerHTML = `<p style="font-size:12px; color:var(--text-muted); text-align:center; padding:16px 0;">No verified payouts recorded yet.</p>`;
+      return;
+    }
+
+    const top3Paid = [
+      { user: sortedPaid[1], rank: 2, cls: "rank-2", badge: "#2" },
+      { user: sortedPaid[0], rank: 1, cls: "rank-1", badge: "#1" },
+      { user: sortedPaid[2], rank: 3, cls: "rank-3", badge: "#3" }
+    ];
+
+    podiumEl.innerHTML = top3Paid.map(slot => {
+      if (!slot.user) {
+        return `
+          <div class="podium-card ${slot.cls}">
+            <div class="podium-crown" style="font-size:12px;font-weight:800;color:var(--text-muted);">${slot.badge}</div>
+            <div class="podium-avatar">?</div>
+            <div class="podium-name">Open Slot</div>
+            <div class="podium-score">--</div>
+          </div>
+        `;
+      }
+      const u = slot.user;
+      return `
+        <div class="podium-card ${slot.cls}">
+          <div class="podium-crown" style="font-size:12px;font-weight:800;color:${slot.rank === 1 ? "#fbbf24" : "#cbd5e1"};">${slot.badge}</div>
+          <div class="podium-avatar">${escapeHtml(u.name.charAt(0).toUpperCase())}</div>
+          <div class="podium-name">${escapeHtml(u.name)}</div>
+          <div class="podium-score" style="color:#34d399;">${u.totalPaidTon.toFixed(4)} TON</div>
+          <div class="podium-sub">${u.payoutCount} Payout${u.payoutCount !== 1 ? "s" : ""}</div>
+        </div>
+      `;
+    }).join("");
+
+    const restPaid = sortedPaid.slice(3, 50);
+    if (restPaid.length === 0) {
+      listEl.innerHTML = `<p style="font-size:12px; color:var(--text-muted); text-align:center; padding:12px 0;">More verified earners will appear here as payouts complete.</p>`;
+      return;
+    }
+
+    listEl.innerHTML = restPaid.map((u, idx) => {
+      const rank = idx + 4;
+      const isMe = u.id === USER_ID;
+      const sub = u.lastAddress ? shortenAddress(u.lastAddress) : maskUserId(u.id);
+
+      return `
+        <div class="lb-row ${isMe ? "is-me" : ""}">
+          <div class="lb-left">
+            <div class="lb-rank-num">#${rank}</div>
+            <div class="lb-avatar-sm">${escapeHtml(u.name.charAt(0).toUpperCase())}</div>
+            <div class="lb-user-meta">
+              <div class="lb-user-name">${escapeHtml(u.name)} ${isMe ? "(You)" : ""}</div>
+              <div class="lb-user-sub">${escapeHtml(sub)} • ${u.payoutCount} Payout${u.payoutCount !== 1 ? "s" : ""}</div>
+            </div>
+          </div>
+          <div class="lb-right">
+            <div class="lb-score-val" style="color:#34d399;">${u.totalPaidTon.toFixed(4)} TON</div>
+          </div>
+        </div>
+      `;
+    }).join("");
+    return;
+  }
+
+  // ===== TOP TON & TOP REFERRERS TABS =====
   if (cachedLeaderboardUsers.length === 0) {
     podiumEl.innerHTML = "";
     listEl.innerHTML = `<p style="font-size:12px; color:var(--text-muted); text-align:center; padding:16px 0;">Loading rankings...</p>`;
@@ -2281,10 +2959,6 @@ function renderLeaderboardUI() {
   });
 
   const myIdx = sorted.findIndex(u => u.id === USER_ID);
-  const myRankText = document.getElementById("myRankText");
-  const myScoreLabel = document.getElementById("myScoreLabel");
-  const myScoreValue = document.getElementById("myScoreValue");
-
   if (myRankText && myScoreLabel && myScoreValue) {
     myRankText.innerText = myIdx >= 0 ? `Rank: #${myIdx + 1}` : "Rank: #--";
     myScoreLabel.innerText = isTon ? "Total TON Earned" : "Total Referrals";
@@ -2354,7 +3028,7 @@ function renderLeaderboardUI() {
 }
 
 // =========================================================
-// 18. Referral Functions
+// 19. Referral Functions
 // =========================================================
 function copyReferLink() {
   haptic();
@@ -2391,7 +3065,7 @@ function shareReferLink() {
   if (!link.startsWith("https://t.me/")) {
     return showToast("Bot username is not configured yet.");
   }
-  const text = encodeURIComponent(`Spin the Lucky Wheel on ${APP_NAME}, win TON rewards, and claim free daily spins. Join me now:`);
+  const text = encodeURIComponent(`Spin the Lucky Wheel on ${APP_NAME}, win TON rewards, and claim free daily spins. Start the bot to join:`);
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${text}`;
 
   if (tg && tg.openTelegramLink) tg.openTelegramLink(shareUrl);
@@ -2399,10 +3073,18 @@ function shareReferLink() {
 }
 
 // =========================================================
-// 19. TON Connect (Dark Theme) + Manual Address + Withdraw
+// 20. TON Connect (Dark Theme) + Manual Address + Withdraw
 // =========================================================
 function isValidTonAddress(addr) {
   return /^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(String(addr || "").trim());
+}
+
+function toFriendlyTonAddress(rawAddr) {
+  try {
+    const fn = window.TON_CONNECT_UI?.toUserFriendlyAddress || window.TonConnectUI?.toUserFriendlyAddress;
+    if (typeof fn === "function") return fn(rawAddr);
+  } catch (e) {}
+  return rawAddr;
 }
 
 async function syncTonConnectWalletToServer(wallet) {
@@ -2416,7 +3098,7 @@ async function syncTonConnectWalletToServer(wallet) {
   try {
     if (wallet && wallet.account && wallet.account.address) {
       hadConnectedTonWallet = true;
-      const friendlyAddress = window.TON_CONNECT_UI.toUserFriendlyAddress(wallet.account.address);
+      const friendlyAddress = toFriendlyTonAddress(wallet.account.address);
       if (userData.tonAddress !== friendlyAddress || userData.walletType !== "tonconnect") {
         await callApi("/api/wallet", { tonAddress: friendlyAddress, walletType: "tonconnect" });
         showToast("TON Wallet connected successfully.");
@@ -2527,6 +3209,10 @@ async function submitWithdraw(e) {
     return showToast(`Minimum withdrawal is ${minWithdraw.toFixed(4)} TON.`);
   }
 
+  if (tonAmountNum > roundTon(userData.tonBalance)) {
+    return showToast("Insufficient TON balance for this withdrawal.");
+  }
+
   isWithdrawing = true;
   const submitBtn = document.getElementById("withdrawSubmitBtn");
   submitBtn.disabled = true;
@@ -2553,7 +3239,7 @@ async function submitWithdraw(e) {
 }
 
 // =========================================================
-// 20. Ultra-Fast Parallel App Bootstrap
+// 21. Ultra-Fast Parallel App Bootstrap
 // =========================================================
 document.addEventListener("DOMContentLoaded", () => {
   injectDynamicStylesAndOverlays();
@@ -2566,12 +3252,22 @@ document.addEventListener("DOMContentLoaded", () => {
     return;
   }
 
-  const startParam = String(tg?.initDataUnsafe?.start_param || "").trim();
-  if (startParam === "withdraw") {
-    if (!switchTab("withdraw") && !window.location.pathname.endsWith("withdraw.html")) {
-      markAppEntered();
-      window.location.replace("withdraw.html");
-      return;
+  const deepTabs = new Set(["home", "spin", "ranks", "refer", "withdraw"]);
+  if (deepTabs.has(INITIAL_START_PARAM)) {
+    if (!switchTab(INITIAL_START_PARAM)) {
+      const pageMap = {
+        home: "index.html",
+        spin: "spin.html",
+        ranks: "leaderboard.html",
+        refer: "refer.html",
+        withdraw: "withdraw.html"
+      };
+      const targetPage = pageMap[INITIAL_START_PARAM];
+      if (targetPage && !window.location.pathname.endsWith(targetPage)) {
+        markAppEntered();
+        window.location.replace(targetPage);
+        return;
+      }
     }
   }
 
