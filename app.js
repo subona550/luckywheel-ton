@@ -8,7 +8,8 @@ const firebaseConfig = {
   projectId: "ads-earning-26019",
   storageBucket: "ads-earning-26019.firebasestorage.app",
   messagingSenderId: "226920017119",
-  appId: "1:226920017119:web:f9e5d2baac8cc86ab30d6a"
+  appId: "1:226920017119:web:f9e5d2baac8cc86ab30d6a",
+  measurementId: "G-19WJNHRNXQ"
 };
 
 if (!firebase.apps.length) {
