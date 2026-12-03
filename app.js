@@ -1,5 +1,5 @@
 // =========================================================
-// 1. Firebase Initialization (Read-Only Client Mode)
+// 1. Firebase Initialization (Fast Read-Only Client Mode)
 // =========================================================
 const firebaseConfig = {
   apiKey: "AIzaSyBR9cx11EjwDzoCshY_8_j-pBix_brYA50",
@@ -11,21 +11,50 @@ const firebaseConfig = {
   appId: "1:226920017119:web:f9e5d2baac8cc86ab30d6a"
 };
 
-firebase.initializeApp(firebaseConfig);
+if (!firebase.apps.length) {
+  firebase.initializeApp(firebaseConfig);
+}
 const db = firebase.database();
 
 // =========================================================
-// 2. Secure Backend API (Cloudflare Worker)
+// 2. Dual Cloudflare Worker API (Fast Timeout + Sticky Failover)
 // =========================================================
 const WORKER_URLS = [
-  "https://security-domen-4cea.mh3755904.workers.dev"
+  "https://security-domen-4cea.mh3755904.workers.dev",
+  "https://YOUR-SECOND-WORKER.workers.dev" // এখানে আপনার ২য় Cloudflare Worker লিংক বসান
 ];
 
-async function callApi(endpoint, body = {}) {
-  const urls = WORKER_URLS
-    .map(u => String(u || "").trim().replace(/\/+$/, ""))
-    .filter(u => /^https?:\/\//i.test(u));
+let preferredWorkerIdx = 0;
+try {
+  preferredWorkerIdx = Number(sessionStorage.getItem("lw_worker_idx") || 0) || 0;
+} catch (e) {}
 
+function getActiveWorkerUrls() {
+  const fromConfig = Array.isArray(CONFIG?.workerUrls) ? CONFIG.workerUrls : [];
+  const merged = [...WORKER_URLS, ...fromConfig]
+    .map(u => String(u || "").trim().replace(/\/+$/, ""))
+    .filter(u => /^https?:\/\//i.test(u) && !u.includes("YOUR-SECOND-WORKER"));
+
+  const unique = Array.from(new Set(merged));
+  if (unique.length > 1 && preferredWorkerIdx > 0 && preferredWorkerIdx < unique.length) {
+    const preferred = unique[preferredWorkerIdx];
+    return [preferred, ...unique.filter((_, idx) => idx !== preferredWorkerIdx)];
+  }
+  return unique;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = 6500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callApi(endpoint, body = {}) {
+  const urls = getActiveWorkerUrls();
   if (urls.length === 0) {
     throw new Error("Backend API URL is not configured.");
   }
@@ -37,29 +66,41 @@ async function callApi(endpoint, body = {}) {
     let res;
 
     try {
-      res = await fetch(`${baseUrl}${endpoint}`, {
+      res = await fetchWithTimeout(`${baseUrl}${endpoint}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Telegram-Init-Data": tg?.initData || ""
         },
         body: JSON.stringify(body)
-      });
-    } catch (networkErr) {
-      lastError = new Error("Connection failed. Please check your internet and try again.");
+      }, 6500);
+    } catch (err) {
+      lastError = new Error(
+        err?.name === "AbortError"
+          ? "Server response timed out. Retrying..."
+          : "Connection failed. Please check your internet."
+      );
       if (i < urls.length - 1) continue;
       throw lastError;
     }
 
     const data = await res.json().catch(() => ({}));
 
-    if ((res.status === 429 || res.status >= 500) && i < urls.length - 1) {
-      lastError = new Error(data.error || "Server busy.");
+    // Failover on Cloudflare rate limit / 5xx / edge errors
+    if ((res.status === 429 || res.status >= 500 || res.status === 403) && i < urls.length - 1) {
+      lastError = new Error(data.error || "Server busy, switching mirror...");
       continue;
     }
 
     if (!res.ok || !data.ok) {
       throw new Error(data.error || "Server request failed. Please try again.");
+    }
+
+    // Remember healthy worker for faster next requests
+    const origIdx = WORKER_URLS.map(u => u.replace(/\/+$/, "")).indexOf(baseUrl);
+    if (origIdx >= 0) {
+      preferredWorkerIdx = origIdx;
+      try { sessionStorage.setItem("lw_worker_idx", String(origIdx)); } catch (e) {}
     }
 
     return data;
@@ -95,7 +136,7 @@ const DEFAULT_CONFIG = {
   payoutChannelUrl: "",
   supportUrl: "",
   tonConnectManifestUrl: "",
-  noticeText: "Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and watch optional bonus ads for extra spins!",
+  noticeText: "Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and complete partner tasks for extra spins!",
   maintenanceMode: false,
   maintenanceMessage: "Scheduled maintenance is currently in progress. Please check back shortly.",
   welcomeSpins: 3,
@@ -122,7 +163,6 @@ let CONFIG = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
 let SPIN_SEGMENTS = [...DEFAULT_SPIN_SEGMENTS];
 let isConfigLoaded = false;
 
-// Clean browser/Telegram tab title from Unicode styling
 if (document.title) {
   document.title = document.title.replace("𝗟𝗨𝗖𝗞𝗬𝗪𝗛𝗘𝗘𝗟 𝗧𝗢𝗡", APP_NAME);
 }
@@ -135,6 +175,9 @@ if (tg) {
   tg.ready();
   tg.expand();
   try {
+    if (typeof tg.disableVerticalSwipes === "function") {
+      tg.disableVerticalSwipes();
+    }
     tg.setHeaderColor("#070c18");
     tg.setBackgroundColor("#070c18");
   } catch (e) {}
@@ -213,6 +256,8 @@ let adsgramController = null;
 let loadedMonetagZone = "";
 let loadedBannerKey = "";
 let tonUsdPrice = 0;
+let lastDrawnSegmentsSig = "";
+let renderRafId = null;
 
 let tonConnectInitialized = false;
 let tonConnectUI = null;
@@ -222,7 +267,7 @@ let hadConnectedTonWallet = false;
 let isSyncingTonWallet = false;
 
 // =========================================================
-// 5. Realistic Audio Engine (Web Audio API — Zero External Files)
+// 5. Realistic Audio Engine (Zero External Files)
 // =========================================================
 let audioCtx = null;
 let isSoundMuted = false;
@@ -253,8 +298,8 @@ function playWheelTickSound() {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(720, ctx.currentTime);
-    osc.frequency.exponentialRampToValueAtTime(220, ctx.currentTime + 0.035);
+    osc.frequency.setValueAtTime(760, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(210, ctx.currentTime + 0.032);
     gain.gain.setValueAtTime(0.08, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.035);
     osc.connect(gain);
@@ -270,17 +315,17 @@ function playWinChime() {
   try {
     const notes = [523.25, 659.25, 783.99, 1046.5];
     notes.forEach((freq, idx) => {
-      const start = ctx.currentTime + idx * 0.075;
+      const start = ctx.currentTime + idx * 0.07;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.09, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.26);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(start);
-      osc.stop(start + 0.3);
+      osc.stop(start + 0.28);
     });
   } catch (e) {}
 }
@@ -288,9 +333,7 @@ function playWinChime() {
 function toggleSoundMute() {
   haptic("light");
   isSoundMuted = !isSoundMuted;
-  try {
-    localStorage.setItem("lw_sound_muted", isSoundMuted ? "1" : "0");
-  } catch (e) {}
+  try { localStorage.setItem("lw_sound_muted", isSoundMuted ? "1" : "0"); } catch (e) {}
   if (!isSoundMuted) ensureAudioContext();
   updateSoundToggleBtn();
   showToast(isSoundMuted ? "Sound muted" : "Sound enabled");
@@ -305,11 +348,75 @@ function updateSoundToggleBtn() {
 }
 
 // =========================================================
-// 6. Live TON / USD Price Fetcher (Cached 5 Mins)
+// 6. Lightweight Confetti Explosion (Zero Lag)
+// =========================================================
+function launchConfetti() {
+  let canvas = document.getElementById("confettiCanvas");
+  if (!canvas && document.body) {
+    canvas = document.createElement("canvas");
+    canvas.id = "confettiCanvas";
+    canvas.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:10000;";
+    document.body.appendChild(canvas);
+  }
+  if (!canvas) return;
+
+  const ctx = canvas.getContext("2d");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const colors = ["#38bdf8", "#fbbf24", "#34d399", "#a78bfa", "#f472b6", "#ffffff"];
+  const particles = Array.from({ length: 58 }, () => ({
+    x: window.innerWidth / 2 + (Math.random() - 0.5) * 60,
+    y: window.innerHeight * 0.42,
+    vx: (Math.random() - 0.5) * 12,
+    vy: (Math.random() * -11) - 4,
+    size: Math.random() * 6 + 4,
+    rot: Math.random() * Math.PI * 2,
+    vRot: (Math.random() - 0.5) * 0.25,
+    color: colors[Math.floor(Math.random() * colors.length)],
+    life: 1
+  }));
+
+  function frame() {
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    let alive = false;
+
+    for (const p of particles) {
+      if (p.life <= 0) continue;
+      alive = true;
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.34;
+      p.vx *= 0.985;
+      p.rot += p.vRot;
+      p.life -= 0.015;
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2);
+      ctx.restore();
+    }
+
+    if (alive) {
+      requestAnimationFrame(frame);
+    } else {
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+// =========================================================
+// 7. Live TON / USD Price Fetcher (Cached 5 Mins, Non-Blocking)
 // =========================================================
 async function fetchLiveTonPrice() {
   try {
-    const cachedRaw = sessionStorage.getItem("spinton_ton_usd");
+    const cachedRaw = localStorage.getItem("lw_ton_usd");
     if (cachedRaw) {
       const cached = JSON.parse(cachedRaw);
       if (cached && cached.price > 0 && (Date.now() - cached.ts) < 5 * 60 * 1000) {
@@ -323,7 +430,7 @@ async function fetchLiveTonPrice() {
   let fetchedPrice = 0;
 
   try {
-    const res = await fetch("https://tonapi.io/v2/rates?tokens=ton&currencies=usd");
+    const res = await fetchWithTimeout("https://tonapi.io/v2/rates?tokens=ton&currencies=usd", {}, 3500);
     if (res.ok) {
       const json = await res.json();
       fetchedPrice = Number(json?.rates?.TON?.prices?.USD || 0);
@@ -332,7 +439,7 @@ async function fetchLiveTonPrice() {
 
   if (!fetchedPrice) {
     try {
-      const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd");
+      const res = await fetchWithTimeout("https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd", {}, 3500);
       if (res.ok) {
         const json = await res.json();
         fetchedPrice = Number(json?.["the-open-network"]?.usd || 0);
@@ -343,7 +450,7 @@ async function fetchLiveTonPrice() {
   if (fetchedPrice > 0) {
     tonUsdPrice = fetchedPrice;
     try {
-      sessionStorage.setItem("spinton_ton_usd", JSON.stringify({ price: fetchedPrice, ts: Date.now() }));
+      localStorage.setItem("lw_ton_usd", JSON.stringify({ price: fetchedPrice, ts: Date.now() }));
     } catch (e) {}
     renderUsdEstimates();
   }
@@ -370,13 +477,17 @@ function renderUsdEstimates() {
 
   const wdUsdEl = document.getElementById("withdrawTonUsd");
   if (wdUsdEl) wdUsdEl.innerText = usdText;
+
+  const ratePill = document.getElementById("liveTonRatePill");
+  if (ratePill) ratePill.innerText = `1 TON ≈ $${tonUsdPrice.toFixed(2)}`;
 }
 
 // =========================================================
-// 7. Modern Luminous UI Styles, Entry Loader & Win Modal
+// 8. Instant Zero-Lag Cache & Fast Loader
 // =========================================================
 const loaderStartTime = Date.now();
 let loaderHideScheduled = false;
+let hasHydratedCache = false;
 
 function isInternalNavigation() {
   try {
@@ -391,28 +502,26 @@ function isInternalNavigation() {
 }
 
 function markAppEntered() {
-  try {
-    sessionStorage.setItem("spinton_entered", "1");
-  } catch (e) {}
+  try { sessionStorage.setItem("spinton_entered", "1"); } catch (e) {}
 }
 
-function saveUiSessionCache() {
+function saveUiCache() {
   try {
     if (USER_ID) {
-      sessionStorage.setItem("spinton_cache_user", JSON.stringify(userData));
+      localStorage.setItem(`lw_cache_user_${USER_ID}`, JSON.stringify(userData));
     }
-    sessionStorage.setItem("spinton_cache_config", JSON.stringify(CONFIG));
-    sessionStorage.setItem("spinton_cache_segments", JSON.stringify(SPIN_SEGMENTS));
-    sessionStorage.setItem("spinton_cache_tasks", JSON.stringify(firebaseRootTasks));
+    localStorage.setItem("lw_cache_config", JSON.stringify(CONFIG));
+    localStorage.setItem("lw_cache_segments", JSON.stringify(SPIN_SEGMENTS));
+    localStorage.setItem("lw_cache_tasks", JSON.stringify(firebaseRootTasks));
   } catch (e) {}
 }
 
-function hydrateUiFromSessionCache() {
+function hydrateUiFromCache() {
   try {
-    const cachedCfg = sessionStorage.getItem("spinton_cache_config");
-    const cachedSegs = sessionStorage.getItem("spinton_cache_segments");
-    const cachedUsr = sessionStorage.getItem("spinton_cache_user");
-    const cachedTasks = sessionStorage.getItem("spinton_cache_tasks");
+    const cachedCfg = localStorage.getItem("lw_cache_config");
+    const cachedSegs = localStorage.getItem("lw_cache_segments");
+    const cachedTasks = localStorage.getItem("lw_cache_tasks");
+    const cachedUsr = USER_ID ? localStorage.getItem(`lw_cache_user_${USER_ID}`) : null;
 
     if (cachedCfg) CONFIG = { ...DEFAULT_CONFIG, ...JSON.parse(cachedCfg) };
     if (cachedSegs) {
@@ -425,24 +534,26 @@ function hydrateUiFromSessionCache() {
     }
     if (cachedUsr && USER_ID) {
       const parsedUsr = JSON.parse(cachedUsr);
-      if (String(parsedUsr.id) === USER_ID) userData = { ...userData, ...parsedUsr };
+      if (String(parsedUsr.id) === USER_ID) {
+        userData = { ...userData, ...parsedUsr };
+        hasHydratedCache = true;
+      }
     }
   } catch (e) {}
 }
 
 const SHOW_ENTRY_LOADER = !isInternalNavigation();
 
-function injectDynamicStylesAndLoader() {
+function injectDynamicStylesAndOverlays() {
   if (!document.getElementById("dynamicEnhancementStyles")) {
     const style = document.createElement("style");
     style.id = "dynamicEnhancementStyles";
     style.textContent = `
-      /* Entry-Only Full-Screen Spin Wheel Loader */
       #appSpinLoader {
         position: fixed;
         inset: 0;
         width: 100vw;
-        height: 100vh;
+        height: 100dvh;
         background:
           radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.22), transparent 45%),
           radial-gradient(circle at 80% 80%, rgba(139, 92, 246, 0.22), transparent 45%),
@@ -453,24 +564,19 @@ function injectDynamicStylesAndLoader() {
         align-items: center;
         justify-content: center;
         padding: 24px;
-        gap: 22px;
-        transition: opacity 0.4s ease, visibility 0.4s ease, transform 0.4s ease;
+        gap: 20px;
+        transition: opacity 0.28s ease, visibility 0.28s ease;
       }
       #appSpinLoader.hidden {
         opacity: 0;
         visibility: hidden;
-        transform: scale(1.04);
         pointer-events: none;
-      }
-      #appSpinLoader .wheel-stage {
-        margin: 0 auto;
-        transform: scale(1.02);
       }
       #loaderSpinWheelCanvas {
         width: 100%;
         height: 100%;
         display: block;
-        animation: appLoaderRotate 1.45s linear infinite;
+        animation: appLoaderRotate 1.2s linear infinite;
         will-change: transform;
       }
       .spin-loader-glow {
@@ -479,24 +585,19 @@ function injectDynamicStylesAndLoader() {
         border-radius: 50%;
         background: radial-gradient(circle, rgba(56, 189, 248, 0.36), rgba(139, 92, 246, 0.2) 55%, transparent 72%);
         filter: blur(16px);
-        animation: loaderPulse 1.5s ease-in-out infinite;
         pointer-events: none;
       }
       .spin-loader-title {
         font-size: 21px;
         font-weight: 800;
-        background: linear-gradient(90deg, #38bdf8, #a78bfa, #fbbf24, #38bdf8);
-        background-size: 200% auto;
+        background: linear-gradient(90deg, #38bdf8, #a78bfa, #fbbf24);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
-        animation: gradientFlow 3s linear infinite;
-        letter-spacing: 0.3px;
         text-align: center;
       }
       .spin-loader-sub {
         font-size: 13px;
         color: #cbd5e1;
-        animation: loaderPulse 1.3s ease-in-out infinite;
         text-align: center;
         margin-top: 6px;
       }
@@ -504,274 +605,96 @@ function injectDynamicStylesAndLoader() {
         0% { transform: rotate(0deg); }
         100% { transform: rotate(360deg); }
       }
-      @keyframes loaderPulse {
-        0%, 100% { opacity: 0.65; }
-        50% { opacity: 1; }
-      }
-      @keyframes gradientFlow {
-        0% { background-position: 0% center; }
-        100% { background-position: 200% center; }
-      }
-
-      /* Realistic Wheel Pointer Wobble */
       .wheel-pointer.tick-wobble {
-        animation: pointerWobble 0.14s ease-out;
+        animation: pointerWobble 0.12s ease-out;
         transform-origin: top center;
       }
       @keyframes pointerWobble {
         0% { transform: translateX(-50%) rotate(0deg); }
-        40% { transform: translateX(-50%) rotate(-14deg); }
+        45% { transform: translateX(-50%) rotate(-15deg); }
         100% { transform: translateX(-50%) rotate(0deg); }
       }
-
-      /* Modern Static Announcement Card */
-      .notice-pro-wrap {
-        display: flex;
-        align-items: flex-start;
-        gap: 10px;
-      }
+      .notice-pro-wrap { display: flex; align-items: flex-start; gap: 10px; }
       .notice-pro-icon {
-        width: 28px;
-        height: 28px;
-        border-radius: 9px;
-        background: rgba(56, 189, 248, 0.18);
-        border: 1px solid rgba(56, 189, 248, 0.35);
-        color: #38bdf8;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        margin-top: 1px;
+        width: 28px; height: 28px; border-radius: 9px;
+        background: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #38bdf8; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px;
       }
-      .notice-pro-text {
-        font-size: 12px;
-        color: #cbd5e1;
-        line-height: 1.5;
-        white-space: normal;
-      }
-      .notice-pro-text strong {
-        color: #f8fafc;
-      }
-
-      /* USD Valuation & Sound Pill */
-      .usd-sub-pill {
-        font-size: 11.5px;
-        font-weight: 600;
-        color: rgba(240, 249, 255, 0.85);
-        margin-top: -4px;
-        margin-bottom: 10px;
-        position: relative;
-      }
+      .notice-pro-text { font-size: 12px; color: #cbd5e1; line-height: 1.5; }
+      .notice-pro-text strong { color: #f8fafc; }
+      .usd-sub-pill { font-size: 11.5px; font-weight: 600; color: rgba(240, 249, 255, 0.85); margin-top: -4px; margin-bottom: 10px; position: relative; }
       .sound-toggle-btn {
-        background: rgba(15, 23, 42, 0.85);
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        color: #cbd5e1;
-        border-radius: 999px;
-        padding: 4px 10px;
-        font-size: 11px;
-        font-weight: 600;
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        cursor: pointer;
+        background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.28);
+        color: #cbd5e1; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600;
+        display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
       }
-
-      /* Prize Odds Grid */
-      .odds-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 8px;
-      }
+      .odds-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
       .odds-item {
-        background: rgba(7, 12, 24, 0.72);
-        border: 1px solid rgba(148, 163, 184, 0.15);
-        border-radius: 11px;
-        padding: 8px 10px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        font-size: 12px;
+        background: rgba(7, 12, 24, 0.72); border: 1px solid rgba(148, 163, 184, 0.15);
+        border-radius: 11px; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; font-size: 12px;
       }
-      .odds-left {
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        font-weight: 700;
-        color: #f8fafc;
-      }
-      .odds-dot {
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-        flex-shrink: 0;
-      }
-      .odds-pct {
-        font-size: 11px;
-        font-weight: 700;
-        color: #7dd3fc;
-        font-variant-numeric: tabular-nums;
-      }
-
-      /* Clean Static Task Text */
-      .task-left {
-        min-width: 0;
-        overflow: hidden;
-      }
-      .task-title {
-        color: #f8fafc !important;
-        background: none !important;
-        -webkit-text-fill-color: #f8fafc !important;
-        animation: none !important;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        display: block !important;
-      }
-      .task-desc {
-        color: #94a3b8 !important;
-        animation: none !important;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .task-badge {
-        display: inline-block;
-        background: rgba(16, 185, 129, 0.14) !important;
-        border: 1px solid rgba(52, 211, 153, 0.35);
-        color: #34d399 !important;
-        -webkit-text-fill-color: #34d399 !important;
-        padding: 2px 8px;
-        border-radius: 999px;
-        font-size: 10.5px;
-        font-weight: 700;
-        margin-top: 5px;
-        animation: none !important;
-      }
-
-      /* Custom Dynamic Task Icon Themes */
+      .odds-left { display: flex; align-items: center; gap: 7px; font-weight: 700; color: #f8fafc; }
+      .odds-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+      .odds-pct { font-size: 11px; font-weight: 700; color: #7dd3fc; font-variant-numeric: tabular-nums; }
+      .bg-bot     { background: rgba(99, 102, 241, 0.16); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.34); }
       .bg-youtube { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.32); }
       .bg-twitter { background: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.32); }
       .bg-star    { background: rgba(251, 191, 36, 0.16); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.32); }
       .bg-gift    { background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.32); }
       .bg-web     { background: rgba(14, 165, 233, 0.16); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.32); }
-
-      /* Verified Blockchain Link */
-      .tx-explorer-link {
-        display: inline-flex;
-        align-items: center;
-        gap: 3px;
-        font-size: 11px;
-        font-weight: 700;
-        color: #38bdf8;
-        text-decoration: none;
-        margin-top: 3px;
-      }
-      .tx-explorer-link:hover {
-        text-decoration: underline;
-      }
+      .tx-explorer-link { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; color: #38bdf8; text-decoration: none; margin-top: 3px; }
       .withdraw-meta-box {
-        display: flex;
-        justify-content: space-between;
-        gap: 8px;
-        background: rgba(7, 12, 24, 0.68);
-        border: 1px solid rgba(148, 163, 184, 0.15);
-        border-radius: 10px;
-        padding: 9px 11px;
-        font-size: 11px;
-        color: #94a3b8;
-        margin-bottom: 12px;
+        display: flex; justify-content: space-between; gap: 8px; background: rgba(7, 12, 24, 0.68);
+        border: 1px solid rgba(148, 163, 184, 0.15); border-radius: 10px; padding: 9px 11px;
+        font-size: 11px; color: #94a3b8; margin-bottom: 12px;
       }
-
-      /* Win Celebration Modal */
+      .preset-chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+      .preset-chip {
+        background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.24);
+        color: #cbd5e1; border-radius: 9px; padding: 7px 4px; font-size: 11px; font-weight: 700;
+        cursor: pointer; text-align: center; transition: all 0.15s;
+      }
+      .preset-chip:active { transform: scale(0.95); border-color: #38bdf8; color: #38bdf8; }
       #winModalOverlay {
-        position: fixed;
-        inset: 0;
-        background: rgba(5, 8, 17, 0.78);
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        z-index: 9999;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-        opacity: 0;
-        visibility: hidden;
-        transition: opacity 0.25s ease, visibility 0.25s ease;
+        position: fixed; inset: 0; background: rgba(5, 8, 17, 0.78); backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px); z-index: 9999; display: flex; align-items: center;
+        justify-content: center; padding: 20px; opacity: 0; visibility: hidden;
+        transition: opacity 0.22s ease, visibility 0.22s ease;
       }
-      #winModalOverlay.show {
-        opacity: 1;
-        visibility: visible;
-      }
+      #winModalOverlay.show { opacity: 1; visibility: visible; }
       .win-modal-card {
-        width: 100%;
-        max-width: 340px;
+        width: 100%; max-width: 340px;
         background: linear-gradient(180deg, rgba(30, 41, 68, 0.96), rgba(15, 23, 42, 0.98));
-        border: 1px solid rgba(56, 189, 248, 0.35);
-        border-top: 1px solid rgba(255, 255, 255, 0.24);
-        border-radius: 22px;
-        padding: 26px 20px 20px;
-        text-align: center;
+        border: 1px solid rgba(56, 189, 248, 0.35); border-top: 1px solid rgba(255, 255, 255, 0.24);
+        border-radius: 22px; padding: 26px 20px 20px; text-align: center;
         box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6), 0 0 35px rgba(56, 189, 248, 0.2);
-        transform: scale(0.9) translateY(12px);
-        transition: transform 0.3s cubic-bezier(0.2, 0.9, 0.3, 1.15);
-        position: relative;
-        overflow: hidden;
+        transform: scale(0.92) translateY(10px); transition: transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+        position: relative; overflow: hidden;
       }
-      #winModalOverlay.show .win-modal-card {
-        transform: scale(1) translateY(0);
-      }
+      #winModalOverlay.show .win-modal-card { transform: scale(1) translateY(0); }
       .win-modal-glow {
-        position: absolute;
-        top: -40px;
-        left: 50%;
-        transform: translateX(-50%);
-        width: 180px;
-        height: 120px;
+        position: absolute; top: -40px; left: 50%; transform: translateX(-50%); width: 180px; height: 120px;
         background: radial-gradient(circle, rgba(251, 191, 36, 0.38), rgba(56, 189, 248, 0.15) 60%, transparent 80%);
-        filter: blur(18px);
-        pointer-events: none;
+        filter: blur(18px); pointer-events: none;
       }
       .win-modal-icon {
-        width: 66px;
-        height: 66px;
-        margin: 0 auto 14px;
-        border-radius: 20px;
+        width: 66px; height: 66px; margin: 0 auto 14px; border-radius: 20px;
         background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(139, 92, 246, 0.24));
-        border: 1px solid rgba(125, 211, 252, 0.4);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 32px;
-        box-shadow: 0 8px 24px rgba(56, 189, 248, 0.25);
-        position: relative;
+        border: 1px solid rgba(125, 211, 252, 0.4); display: flex; align-items: center;
+        justify-content: center; font-size: 32px; position: relative;
       }
-      .win-modal-title {
-        font-size: 13px;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 1px;
-        color: #38bdf8;
-        margin-bottom: 6px;
-      }
+      .win-modal-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #38bdf8; margin-bottom: 6px; }
       .win-modal-prize {
-        font-size: 28px;
-        font-weight: 800;
+        font-size: 28px; font-weight: 800;
         background: linear-gradient(90deg, #ffffff, #7dd3fc, #fbbf24);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        margin-bottom: 8px;
+        -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 8px;
       }
-      .win-modal-desc {
-        font-size: 12.5px;
-        color: #cbd5e1;
-        margin-bottom: 18px;
-        line-height: 1.5;
-      }
+      .win-modal-desc { font-size: 12.5px; color: #cbd5e1; margin-bottom: 18px; line-height: 1.5; }
     `;
     document.head.appendChild(style);
   }
 
-  if (SHOW_ENTRY_LOADER && !document.getElementById("appSpinLoader") && document.body) {
+  if (SHOW_ENTRY_LOADER && !hasHydratedCache && !document.getElementById("appSpinLoader") && document.body) {
     const loader = document.createElement("div");
     loader.id = "appSpinLoader";
     loader.innerHTML = `
@@ -814,8 +737,8 @@ function injectDynamicStylesAndLoader() {
   }
 }
 
-function showWinModal(title, prize, desc, iconHtml = getTonSvgIcon(34)) {
-  injectDynamicStylesAndLoader();
+function showWinModal(title, prize, desc, iconHtml = getTonSvgIcon(34), withConfetti = true) {
+  injectDynamicStylesAndOverlays();
   const overlay = document.getElementById("winModalOverlay");
   if (!overlay) return;
   document.getElementById("winModalTitle").innerText = title;
@@ -823,6 +746,7 @@ function showWinModal(title, prize, desc, iconHtml = getTonSvgIcon(34)) {
   document.getElementById("winModalDesc").innerText = desc;
   document.getElementById("winModalIcon").innerHTML = iconHtml;
   overlay.classList.add("show");
+  if (withConfetti) launchConfetti();
 }
 
 function closeWinModal() {
@@ -836,7 +760,7 @@ function hideSpinLoader(immediate = false) {
   const loader = document.getElementById("appSpinLoader");
   if (!loader || loader.classList.contains("hidden")) return;
 
-  const minDisplayMs = immediate ? 0 : 750;
+  const minDisplayMs = immediate || hasHydratedCache ? 0 : 250;
   const elapsed = Date.now() - loaderStartTime;
   const waitMs = Math.max(0, minDisplayMs - elapsed);
 
@@ -849,24 +773,47 @@ function hideSpinLoader(immediate = false) {
     el.classList.add("hidden");
     setTimeout(() => {
       if (el.parentNode) el.parentNode.removeChild(el);
-    }, 420);
+    }, 320);
   }, waitMs);
 }
 
 if (document.body) {
-  injectDynamicStylesAndLoader();
+  injectDynamicStylesAndOverlays();
 } else {
-  document.addEventListener("DOMContentLoaded", injectDynamicStylesAndLoader);
+  document.addEventListener("DOMContentLoaded", injectDynamicStylesAndOverlays);
 }
 
 if (SHOW_ENTRY_LOADER) {
-  setTimeout(() => hideSpinLoader(true), 8000);
+  setTimeout(() => hideSpinLoader(true), 2200);
 } else {
   markAppEntered();
 }
 
 // =========================================================
-// 8. Helpers & Clean Vector SVG Icons
+// 9. SPA + MPA Hybrid Tab Navigation
+// =========================================================
+function switchTab(tabId) {
+  const targetSection = document.getElementById(`view-${tabId}`);
+  if (!targetSection) return false;
+
+  haptic("light");
+  document.querySelectorAll(".tab-view").forEach(el => {
+    el.classList.toggle("active", el.id === `view-${tabId}`);
+  });
+  document.querySelectorAll(".bottom-nav .nav-item").forEach(nav => {
+    nav.classList.toggle("active", nav.getAttribute("data-tab") === tabId);
+  });
+
+  window.scrollTo({ top: 0, behavior: "instant" });
+
+  if (tabId === "spin") drawSpinWheel();
+  if (tabId === "withdraw") initTonConnect();
+  if (tabId === "ranks") renderLeaderboardUI();
+  return true;
+}
+
+// =========================================================
+// 10. Helpers & Clean Vector SVG Icons
 // =========================================================
 function haptic(type = "light") {
   try { tg?.HapticFeedback?.impactOccurred(type); } catch (e) {}
@@ -881,7 +828,8 @@ function showToast(msg) {
   if (!toast) return;
   toast.innerText = msg;
   toast.classList.add("show");
-  setTimeout(() => toast.classList.remove("show"), 2800);
+  clearTimeout(toast._hideTimer);
+  toast._hideTimer = setTimeout(() => toast.classList.remove("show"), 2600);
 }
 
 function escapeHtml(str) {
@@ -917,7 +865,6 @@ function getUiIcon(name, size = 16) {
     gift: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg>`,
     wheel: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>`,
     bolt: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>`,
-    shield: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>`,
     volumeOn: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
     volumeOff: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
     lock: `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
@@ -926,45 +873,58 @@ function getUiIcon(name, size = 16) {
   return icons[name] || "";
 }
 
-function getDynamicTaskIconMeta(iconKey) {
-  const key = String(iconKey || "web").trim().toLowerCase();
-  if (key === "telegram" || key === "tg") {
+function getDynamicTaskIconMeta(iconKey, taskUrl = "", taskType = "") {
+  const key = String(iconKey || "").trim().toLowerCase();
+  const type = String(taskType || "").trim().toLowerCase();
+  const urlLower = String(taskUrl || "").toLowerCase();
+
+  if (key === "bot" || type === "bot" || (urlLower.includes("t.me/") && urlLower.includes("bot"))) {
+    return {
+      cls: "bg-bot",
+      tag: "Telegram Bot",
+      svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>`
+    };
+  }
+  if (key === "telegram" || key === "tg" || key === "channel" || type === "channel" || urlLower.includes("t.me/")) {
     return {
       cls: "bg-tg",
+      tag: "Telegram Channel",
       svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>`
     };
   }
   if (key === "youtube" || key === "yt") {
     return {
       cls: "bg-youtube",
+      tag: "Video Task",
       svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M21.58 7.19a2.75 2.75 0 0 0-1.94-1.95C17.93 4.78 12 4.78 12 4.78s-5.93 0-7.64.46A2.75 2.75 0 0 0 2.42 7.2 28.8 28.8 0 0 0 2 12a28.8 28.8 0 0 0 .42 4.81 2.75 2.75 0 0 0 1.94 1.95c1.71.46 7.64.46 7.64.46s5.93 0 7.64-.46a2.75 2.75 0 0 0 1.94-1.95A28.8 28.8 0 0 0 22 12a28.8 28.8 0 0 0-.42-4.81zM10 15V9l5.2 3L10 15z"/></svg>`
     };
   }
   if (key === "twitter" || key === "x") {
     return {
       cls: "bg-twitter",
+      tag: "Social",
       svg: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>`
     };
   }
   if (key === "gift" || key === "bonus") {
     return {
       cls: "bg-gift",
+      tag: "Bonus",
       svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 7h-2.18A2.99 2.99 0 0 0 15 3c-1.28 0-2.37.81-2.8 1.95A2.99 2.99 0 0 0 9 3a2.99 2.99 0 0 0-2.82 4H4c-1.1 0-2 .9-2 2v2c0 .55.45 1 1 1h1v7c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2v-7h1c.55 0 1-.45 1-1V9c0-1.1-.9-2-2-2zm-5-2a1 1 0 1 1 0 2h-2V6a1 1 0 0 1 1-1h1zM9 5h1a1 1 0 0 1 1 1v1H9a1 1 0 1 1 0-2zm-3 7h5v7H6v-7zm12 7h-5v-7h5v7z"/></svg>`
     };
   }
   if (key === "star" || key === "partner") {
     return {
       cls: "bg-star",
+      tag: "Partner",
       svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.92 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.08-1.01L12 2z"/></svg>`
     };
   }
-  if (key === "web" || key === "link" || !iconKey) {
-    return {
-      cls: "bg-web",
-      svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14A8.26 8.26 0 0 1 4 12c0-.69.09-1.36.26-2h3.38a16.5 16.5 0 0 0 0 4zm.81 2h2.95a15.65 15.65 0 0 0 1.38 3.56A8.03 8.03 0 0 1 5.07 16zm2.95-8H5.07a8.03 8.03 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.02 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.4 14.4 0 0 1 0-4h4.68a14.4 14.4 0 0 1 0 4zm.26 5.56A15.65 15.65 0 0 0 15.98 16h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14a16.5 16.5 0 0 0 0-4h3.38c.17.64.26 1.31.26 2s-.09 1.36-.26 2z"/></svg>`
-    };
-  }
-  return { cls: "bg-star", svg: `<span>${escapeHtml(iconKey)}</span>` };
+  return {
+    cls: "bg-web",
+    tag: "Sponsor",
+    svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14A8.26 8.26 0 0 1 4 12c0-.69.09-1.36.26-2h3.38a16.5 16.5 0 0 0 0 4zm.81 2h2.95a15.65 15.65 0 0 0 1.38 3.56A8.03 8.03 0 0 1 5.07 16zm2.95-8H5.07a8.03 8.03 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.02 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.4 14.4 0 0 1 0-4h4.68a14.4 14.4 0 0 1 0 4zm.26 5.56A15.65 15.65 0 0 0 15.98 16h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14a16.5 16.5 0 0 0 0-4h3.38c.17.64.26 1.31.26 2s-.09 1.36-.26 2z"/></svg>`
+  };
 }
 
 function renderBlockedScreen(title, message) {
@@ -986,23 +946,35 @@ function renderBlockedScreen(title, message) {
 }
 
 // =========================================================
-// 9. Load & Listen to Firebase Config + Dynamic Tasks
+// 11. Firebase Config & Promote Telegram Channel / Bot Tasks
 // =========================================================
+function normalizeTaskUrl(rawUrl) {
+  let u = String(rawUrl || "").trim();
+  if (!u) return "";
+  if (u.startsWith("@")) u = `https://t.me/${u.slice(1)}`;
+  else if (/^t\.me\//i.test(u)) u = `https://${u}`;
+  return /^https?:\/\//i.test(u) ? u : "";
+}
+
 function normalizeTaskList(raw, sourcePrefix = "task") {
   if (!raw) return [];
   const items = [];
+  const pushEntry = (t, keyId) => {
+    if (!t || typeof t !== "object") return;
+    const finalUrl = normalizeTaskUrl(t.url || t.link || t.botUrl || t.channelUrl);
+    if (!finalUrl || !t.title) return;
+    items.push({
+      ...t,
+      id: String(t.id || keyId),
+      url: finalUrl,
+      reward: Number(t.reward ?? t.rewardSpins ?? 1)
+    });
+  };
+
   if (Array.isArray(raw)) {
-    raw.forEach((t, idx) => {
-      if (t && typeof t === "object") {
-        items.push({ ...t, id: String(t.id || `${sourcePrefix}_${idx}`) });
-      }
-    });
+    raw.forEach((t, idx) => pushEntry(t, `${sourcePrefix}_${idx}`));
   } else if (typeof raw === "object") {
-    Object.entries(raw).forEach(([key, t]) => {
-      if (t && typeof t === "object") {
-        items.push({ ...t, id: String(t.id || key) });
-      }
-    });
+    Object.entries(raw).forEach(([key, t]) => pushEntry(t, key));
   }
   return items;
 }
@@ -1013,7 +985,7 @@ function rebuildMergedTasks() {
   firebaseRootTasks.forEach(t => map.set(t.id, t));
 
   cachedMergedTasks = Array.from(map.values())
-    .filter(t => t && t.active !== false && t.title && t.url && /^https?:\/\//i.test(String(t.url).trim()))
+    .filter(t => t && t.active !== false)
     .sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
 }
 
@@ -1057,7 +1029,7 @@ function applyFirebaseConfig(remote) {
   SPIN_SEGMENTS = validSegments.length > 0 ? validSegments : [...DEFAULT_SPIN_SEGMENTS];
   rebuildMergedTasks();
   isConfigLoaded = true;
-  saveUiSessionCache();
+  saveUiCache();
 
   if (CONFIG.maintenanceMode) {
     renderBlockedScreen("Under Maintenance", CONFIG.maintenanceMessage);
@@ -1070,33 +1042,17 @@ function applyFirebaseConfig(remote) {
   renderBannerSlot();
   initTonConnect();
   drawSpinWheel();
-  if (!isSpinning) renderAll();
+  if (!isSpinning) scheduleRenderAll();
 }
 
 function initFirebaseConfigListener() {
-  return new Promise((resolve) => {
-    const configRef = db.ref("config");
-    let resolved = false;
-
-    configRef.on("value", (snap) => {
-      if (snap.exists()) {
-        applyFirebaseConfig(snap.val());
-      } else {
-        applyFirebaseConfig(DEFAULT_CONFIG);
-      }
-
-      if (!resolved) {
-        resolved = true;
-        resolve();
-      }
-    }, (err) => {
-      console.error("Config Load Error:", err);
-      applyFirebaseConfig(DEFAULT_CONFIG);
-      if (!resolved) {
-        resolved = true;
-        resolve();
-      }
-    });
+  db.ref("config").on("value", (snap) => {
+    applyFirebaseConfig(snap.exists() ? snap.val() : DEFAULT_CONFIG);
+    hideSpinLoader();
+  }, (err) => {
+    console.error("Config Load Error:", err);
+    applyFirebaseConfig(DEFAULT_CONFIG);
+    hideSpinLoader(true);
   });
 }
 
@@ -1104,7 +1060,7 @@ function initDynamicTasksListener() {
   db.ref("tasks").on("value", (snap) => {
     firebaseRootTasks = snap.exists() ? normalizeTaskList(snap.val(), "fb") : [];
     rebuildMergedTasks();
-    saveUiSessionCache();
+    saveUiCache();
     if (!CONFIG.maintenanceMode && !isSpinning) {
       renderHomePage();
     }
@@ -1114,16 +1070,14 @@ function initDynamicTasksListener() {
 }
 
 // =========================================================
-// 10. Secure User Init (Session-Throttled) & Live Sync
+// 12. Secure User Init & Live Sync (Non-Blocking)
 // =========================================================
 function subscribeUserLiveUpdates() {
   if (!userRef) return;
 
-  userRef.on("value", async (snap) => {
+  userRef.on("value", (snap) => {
     if (!snap.exists()) {
-      try {
-        await callApi("/api/init-user");
-      } catch (e) {}
+      callApi("/api/init-user").catch(() => {});
       return;
     }
 
@@ -1150,7 +1104,7 @@ function subscribeUserLiveUpdates() {
 
     const wasLoaded = isFirebaseLoaded;
     isFirebaseLoaded = true;
-    saveUiSessionCache();
+    saveUiCache();
     hideSpinLoader();
 
     if (pendingTonWallet !== undefined) {
@@ -1164,13 +1118,13 @@ function subscribeUserLiveUpdates() {
     if (userData.isBanned) {
       renderBlockedScreen(
         "Account Suspended",
-        "Your account has been suspended due to a violation of our terms. Please contact support for details."
+        "Your account has been suspended due to a violation of our terms. Please contact support."
       );
       return;
     }
 
     if (!CONFIG.maintenanceMode && !isSpinning) {
-      renderAll();
+      scheduleRenderAll();
     }
   });
 }
@@ -1178,9 +1132,11 @@ function subscribeUserLiveUpdates() {
 async function initUserInFirebase() {
   if (!USER_ID || !userRef) return;
 
+  // Start real-time listener immediately (parallel)
+  subscribeUserLiveUpdates();
+
   const todayUtc = getTodayUtcStr();
   let alreadyInitedToday = false;
-
   try {
     alreadyInitedToday =
       sessionStorage.getItem("spinton_inited_uid") === USER_ID &&
@@ -1188,25 +1144,31 @@ async function initUserInFirebase() {
       userData.lastResetDate === todayUtc;
   } catch (e) {}
 
-  try {
-    if (!alreadyInitedToday) {
+  if (!alreadyInitedToday) {
+    try {
       await callApi("/api/init-user");
       try {
         sessionStorage.setItem("spinton_inited_uid", USER_ID);
         sessionStorage.setItem("spinton_inited_date", todayUtc);
       } catch (e) {}
+    } catch (err) {
+      console.error("Init API Error:", err);
+      hideSpinLoader(true);
     }
-    subscribeUserLiveUpdates();
-  } catch (err) {
-    console.error("Sync Error:", err);
-    hideSpinLoader(true);
-    showToast(err.message || "Connection error. Please try again.");
   }
 }
 
 // =========================================================
-// 11. Render UI Across All Pages
+// 13. Smooth Throttled Renderers
 // =========================================================
+function scheduleRenderAll() {
+  if (renderRafId) return;
+  renderRafId = requestAnimationFrame(() => {
+    renderRafId = null;
+    renderAll();
+  });
+}
+
 function renderHeader() {
   const nameEl = document.getElementById("userName");
   const idEl = document.getElementById("userId");
@@ -1219,9 +1181,11 @@ function renderHeader() {
   if (spinsEl) spinsEl.innerText = userData.spins || 0;
   if (tonEl) tonEl.innerText = roundTon(userData.tonBalance).toFixed(4);
   if (avatarEl) {
-    if (tgUser?.photo_url || userData.photoUrl) {
-      avatarEl.innerHTML = `<img src="${escapeHtml(tgUser?.photo_url || userData.photoUrl)}" alt="Avatar">`;
-    } else {
+    const imgUrl = tgUser?.photo_url || userData.photoUrl;
+    if (imgUrl && !avatarEl.dataset.loaded) {
+      avatarEl.dataset.loaded = "1";
+      avatarEl.innerHTML = `<img src="${escapeHtml(imgUrl)}" alt="Avatar" loading="lazy">`;
+    } else if (!imgUrl) {
       avatarEl.innerText = (tgUser?.first_name || userData.name || "U").charAt(0).toUpperCase();
     }
   }
@@ -1256,20 +1220,16 @@ function renderBannerSlot() {
 }
 
 function renderDynamicTasksUI() {
-  const container = document.querySelector("main.container");
-  if (!container) return;
+  const homeRoot = document.getElementById("view-home") || document.querySelector("main.container");
+  if (!homeRoot) return;
 
   let listEl = document.getElementById("dynamicTasksList");
   if (!listEl) {
     listEl = document.createElement("div");
     listEl.id = "dynamicTasksList";
-
-    const bannerSlot = container.querySelector(".banner-slot");
-    if (bannerSlot) {
-      container.insertBefore(listEl, bannerSlot);
-    } else {
-      container.appendChild(listEl);
-    }
+    const bannerSlot = homeRoot.querySelector(".banner-slot");
+    if (bannerSlot) homeRoot.insertBefore(listEl, bannerSlot);
+    else homeRoot.appendChild(listEl);
   }
 
   if (cachedMergedTasks.length === 0) {
@@ -1282,8 +1242,9 @@ function renderDynamicTasksUI() {
     const isCompleted = Boolean(userData.completedSocial[taskId]);
     const isRunning = Boolean(runningDynamicTasks[taskId]);
     const reward = Number(task.reward || 1);
-    const iconMeta = getDynamicTaskIconMeta(task.icon);
-    const btnLabel = isCompleted ? "Completed" : (isRunning ? "Verifying..." : (task.buttonText || "Start"));
+    const iconMeta = getDynamicTaskIconMeta(task.icon, task.url, task.type);
+    const defaultBtn = iconMeta.tag === "Telegram Bot" ? "Open Bot" : (iconMeta.tag === "Telegram Channel" ? "Join" : "Start");
+    const btnLabel = isCompleted ? "Done" : (isRunning ? "Wait..." : (task.buttonText || defaultBtn));
 
     return `
       <div class="task-item" data-task-id="${escapeHtml(taskId)}">
@@ -1291,13 +1252,14 @@ function renderDynamicTasksUI() {
           <div class="task-icon ${iconMeta.cls}">${iconMeta.svg}</div>
           <div>
             <div class="task-title">${escapeHtml(task.title)}</div>
-            <div class="task-desc">${escapeHtml(task.description || "Complete this task to earn bonus spins")}</div>
-            <span class="task-badge">+${reward} Spin${reward !== 1 ? "s" : ""}</span>
+            <div class="task-desc">${escapeHtml(task.description || `${iconMeta.tag} • Earn instant spins`)}</div>
+            <span class="task-badge">${escapeHtml(iconMeta.tag)} • +${reward} Spin${reward !== 1 ? "s" : ""}</span>
           </div>
         </div>
         <button
           id="dynTaskBtn_${escapeHtml(taskId)}"
           class="btn ${isCompleted ? "btn-outline" : "btn-accent"} btn-sm"
+          style="min-width:78px;"
           ${isCompleted || isRunning ? "disabled" : ""}
           onclick="completeDynamicTask('${escapeHtml(taskId)}')"
         >${escapeHtml(btnLabel)}</button>
@@ -1307,8 +1269,11 @@ function renderDynamicTasksUI() {
 
   listEl.innerHTML = `
     <div class="section-title" style="margin-top:8px;">
-      <span>Partner & Special Tasks</span>
-      <span style="font-size:11px; color:var(--text-muted);">${cachedMergedTasks.length} Available</span>
+      <span class="title-with-icon">
+        ${getUiIcon("bolt", 16)}
+        <span>Promote Channels, Bots & Partners</span>
+      </span>
+      <span style="font-size:11px; color:var(--text-muted);">${cachedMergedTasks.length} Active</span>
     </div>
     ${tasksHtml}
   `;
@@ -1318,7 +1283,6 @@ function renderHomePage() {
   const homeTon = document.getElementById("homeTon");
   if (!homeTon) return;
 
-  // Replace old scrolling marquee with modern static notification banner
   const noticeBox = document.querySelector(".notice-box");
   if (noticeBox && CONFIG.noticeText) {
     noticeBox.innerHTML = `
@@ -1333,29 +1297,20 @@ function renderHomePage() {
 
   homeTon.innerText = roundTon(userData.tonBalance).toFixed(4);
 
-  // Inject USD equivalent label under balance amount cleanly
   const balCard = homeTon.closest(".balance-card");
-  if (balCard) {
-    let usdEl = document.getElementById("homeTonUsd");
-    if (!usdEl) {
-      const balAmountDiv = balCard.querySelector(".balance-amount");
-      if (balAmountDiv) {
-        usdEl = document.createElement("div");
-        usdEl.id = "homeTonUsd";
-        usdEl.className = "usd-sub-pill";
-        balAmountDiv.insertAdjacentElement("afterend", usdEl);
-      }
+  if (balCard && !document.getElementById("homeTonUsd")) {
+    const balAmountDiv = balCard.querySelector(".balance-amount");
+    if (balAmountDiv) {
+      const usdEl = document.createElement("div");
+      usdEl.id = "homeTonUsd";
+      usdEl.className = "usd-sub-pill";
+      balAmountDiv.insertAdjacentElement("afterend", usdEl);
     }
   }
   renderUsdEstimates();
 
   const homeSpinsEl = document.getElementById("homeSpins");
-  if (homeSpinsEl) {
-    homeSpinsEl.innerText = userData.spins || 0;
-    if (homeSpinsEl.parentElement) {
-      homeSpinsEl.parentElement.innerHTML = `Available Spins: <strong style="color:#fde047;"><span id="homeSpins">${userData.spins || 0}</span></strong>`;
-    }
-  }
+  if (homeSpinsEl) homeSpinsEl.innerText = userData.spins || 0;
 
   const dailyReward = Number(CONFIG.rewardSpins.dailyBonus || 0);
   const dailyRewardEl = document.getElementById("dailyBonusRewardText");
@@ -1404,25 +1359,16 @@ function renderHomePage() {
 
     const taskWidget = document.getElementById("adsgramTaskWidget");
     if (taskWidget && taskWidget.parentElement) {
-      const descP = taskWidget.parentElement.querySelector("p");
-      if (descP) {
-        descP.innerText = "Complete this optional sponsor task to earn instant bonus spins.";
-      }
       taskWidget.parentElement.style.display = CONFIG.adsgramTaskBlockId ? "block" : "none";
     }
 
     const btnTg = document.getElementById("btnTgJoin");
     if (btnTg) {
       const tgRow = btnTg.closest(".task-item");
-      if (tgRow && !(CONFIG.telegramChannelUrl || "").trim()) {
-        tgRow.style.display = "none";
-      } else if (tgRow) {
-        tgRow.style.display = "flex";
-      }
-
+      if (tgRow) tgRow.style.display = (CONFIG.telegramChannelUrl || "").trim() ? "flex" : "none";
       if (userData.completedSocial["tg_channel"]) {
         btnTg.disabled = true;
-        btnTg.innerText = "Completed";
+        btnTg.innerText = "Done";
       } else {
         btnTg.disabled = false;
         btnTg.innerText = "Join";
@@ -1434,9 +1380,9 @@ function renderHomePage() {
 }
 
 function renderPrizeOddsCard() {
-  const container = document.querySelector("main.container");
+  const spinRoot = document.getElementById("view-spin") || document.querySelector("main.container");
   const spinHero = document.querySelector(".spin-hero-card");
-  if (!container || !spinHero || SPIN_SEGMENTS.length === 0) return;
+  if (!spinRoot || !spinHero || SPIN_SEGMENTS.length === 0) return;
 
   let oddsCard = document.getElementById("prizeOddsCard");
   if (!oddsCard) {
@@ -1476,7 +1422,6 @@ function renderSpinPage() {
   spinCountEl.innerText = userData.spins || 0;
   document.getElementById("spinPageTon").innerText = roundTon(userData.tonBalance).toFixed(4);
 
-  // Inject Sound Mute Toggle cleanly in spin-stats-row
   const statsRow = document.querySelector(".spin-stats-row");
   if (statsRow && !document.getElementById("soundToggleBtn")) {
     const soundBtn = document.createElement("button");
@@ -1490,7 +1435,7 @@ function renderSpinPage() {
 
   const btnSpin = document.getElementById("btnSpinNow");
   const btnNeed = document.getElementById("btnNeedSpins");
-  if (!isSpinning) {
+  if (!isSpinning && btnSpin) {
     if ((userData.spins || 0) <= 0) {
       btnSpin.disabled = true;
       btnSpin.innerText = "No Spins Left — Earn Free Spins";
@@ -1505,6 +1450,7 @@ function renderSpinPage() {
   renderPrizeOddsCard();
 
   const listEl = document.getElementById("recentSpinsList");
+  if (!listEl) return;
   const arr = Object.values(userData.spinHistory || {});
   if (arr.length > 0) {
     arr.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
@@ -1537,15 +1483,14 @@ function renderReferPage() {
     referLinkBox.innerText = "Referral link unavailable. Bot username not set.";
   }
 
-  // Render Invited Friends list if stored in userData.referrals
-  const container = document.querySelector("main.container");
-  if (container) {
+  const referRoot = document.getElementById("view-refer") || document.querySelector("main.container");
+  if (referRoot) {
     let refListCard = document.getElementById("invitedFriendsCard");
     if (!refListCard) {
       refListCard = document.createElement("div");
       refListCard.id = "invitedFriendsCard";
       refListCard.className = "card";
-      container.appendChild(refListCard);
+      referRoot.appendChild(refListCard);
     }
 
     const refsArr = Object.values(userData.referrals || {});
@@ -1589,6 +1534,28 @@ function buildTxLinkHtml(item) {
   return `<a class="tx-explorer-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Tonviewer ${getUiIcon("external", 11)}</a>`;
 }
 
+function setWithdrawAmount(val) {
+  haptic("light");
+  const input = document.getElementById("withdrawAmount");
+  if (!input) return;
+  if (val === "MAX") {
+    input.value = roundTon(userData.tonBalance).toFixed(4);
+  } else {
+    input.value = Number(val).toFixed(4);
+  }
+}
+
+function copyWalletAddress() {
+  haptic("light");
+  const addr = (userData.tonAddress || "").trim();
+  if (!addr) return showToast("No wallet address saved yet.");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(addr).then(() => showToast("Wallet address copied."));
+  } else {
+    fallbackCopy(addr);
+  }
+}
+
 function renderWithdrawPage() {
   const histEl = document.getElementById("withdrawHistoryList");
   if (!histEl) return;
@@ -1600,9 +1567,7 @@ function renderWithdrawPage() {
   document.getElementById("minWithdrawText").innerText = `Minimum Withdrawal: ${minWithdraw.toFixed(4)} TON`;
   document.getElementById("minWithdrawInputLabel").innerText = minWithdraw;
 
-  // Inject USD value pill inside balance card
-  const withdrawTonEl = document.getElementById("withdrawTon");
-  const wdCard = withdrawTonEl?.closest(".card");
+  const wdCard = document.getElementById("withdrawTon")?.closest(".card");
   if (wdCard && !document.getElementById("withdrawTonUsd")) {
     const usdRow = document.createElement("div");
     usdRow.id = "withdrawTonUsd";
@@ -1612,7 +1577,24 @@ function renderWithdrawPage() {
   }
   renderUsdEstimates();
 
-  // Inject transparent Network Fee & Processing time box
+  const withdrawInput = document.getElementById("withdrawAmount");
+  if (withdrawInput) {
+    withdrawInput.min = minWithdraw;
+    const formGroup = withdrawInput.closest(".form-group");
+    if (formGroup && !document.getElementById("withdrawPresetChips")) {
+      const chips = document.createElement("div");
+      chips.id = "withdrawPresetChips";
+      chips.className = "preset-chips";
+      chips.innerHTML = `
+        <button type="button" class="preset-chip" onclick="setWithdrawAmount(${minWithdraw})">${minWithdraw} TON</button>
+        <button type="button" class="preset-chip" onclick="setWithdrawAmount(0.1)">0.10 TON</button>
+        <button type="button" class="preset-chip" onclick="setWithdrawAmount(0.5)">0.50 TON</button>
+        <button type="button" class="preset-chip" onclick="setWithdrawAmount('MAX')">MAX</button>
+      `;
+      formGroup.appendChild(chips);
+    }
+  }
+
   const submitBtn = document.getElementById("withdrawSubmitBtn");
   if (submitBtn && !document.getElementById("withdrawMetaInfo")) {
     const metaBox = document.createElement("div");
@@ -1624,9 +1606,6 @@ function renderWithdrawPage() {
     `;
     submitBtn.insertAdjacentElement("beforebegin", metaBox);
   }
-
-  const withdrawInput = document.getElementById("withdrawAmount");
-  if (withdrawInput) withdrawInput.min = minWithdraw;
 
   const percent = Math.min(100, Math.floor((ton / minWithdraw) * 100));
   document.getElementById("withdrawPercent").innerText = `${percent}%`;
@@ -1691,10 +1670,12 @@ function renderAll() {
 }
 
 // =========================================================
-// 12. Public Verified Payouts (Transparency & Proof)
+// 14. Public Verified Payouts
 // =========================================================
 function loadPublicPayoutsData() {
-  db.ref("withdraws").limitToLast(40).on("value", (snap) => {
+  if (!document.getElementById("publicPayoutsList") && !document.getElementById("withdrawHistoryList")) return;
+
+  db.ref("withdraws").limitToLast(30).on("value", (snap) => {
     const payouts = [];
     snap.forEach(child => {
       const w = child.val();
@@ -1712,7 +1693,7 @@ function loadPublicPayoutsData() {
 
 function renderPublicPayoutsUI() {
   let listEl = document.getElementById("publicPayoutsList");
-  const container = document.querySelector("main.container");
+  const container = document.getElementById("view-withdraw") || document.querySelector("main.container");
   const withdrawHistEl = document.getElementById("withdrawHistoryList");
 
   if (!listEl && withdrawHistEl && container) {
@@ -1766,7 +1747,7 @@ function renderPublicPayoutsUI() {
 }
 
 // =========================================================
-// 13. Daily Bonus, Ads & Dynamic Firebase Tasks
+// 15. Daily Bonus, Ads & Promote Channel/Bot Tasks
 // =========================================================
 async function claimDailyBonus() {
   haptic("medium");
@@ -1794,11 +1775,7 @@ async function claimDailyBonus() {
 function initAdsgramSdk() {
   const blockId = String(CONFIG.adsgramBlockId || "").trim();
   if (window.Adsgram && blockId) {
-    try {
-      adsgramController = window.Adsgram.init({ blockId: blockId });
-    } catch (e) {
-      adsgramController = null;
-    }
+    try { adsgramController = window.Adsgram.init({ blockId }); } catch (e) { adsgramController = null; }
   } else {
     adsgramController = null;
   }
@@ -1828,7 +1805,7 @@ function watchAdsgramAd() {
     return showToast("Today's Adsgram ad limit reached.");
   }
   if (!adsgramController) {
-    return showToast("No video ads available right now. Please try again later.");
+    return showToast("No video ads available right now. Try again later.");
   }
 
   const btn = document.getElementById("btnAdsgram");
@@ -1836,12 +1813,8 @@ function watchAdsgramAd() {
   btn.innerText = "Loading...";
 
   adsgramController.show()
-    .then(() => {
-      showToast("Ad completed. Crediting your bonus spin...");
-    })
-    .catch(() => {
-      showToast("Please watch the full video ad to earn your bonus spins.");
-    })
+    .then(() => showToast("Ad completed. Crediting your bonus spin..."))
+    .catch(() => showToast("Please watch the full video ad to earn spins."))
     .finally(() => {
       btn.disabled = false;
       btn.innerText = "Watch Ad";
@@ -1874,9 +1847,7 @@ function watchMonetagAd() {
         showToast(apiErr.message || "Could not verify reward.");
       }
     })
-    .catch(() => {
-      showToast("Could not load ad. Please try again.");
-    })
+    .catch(() => showToast("Could not load ad. Please try again."))
     .finally(() => {
       btn.disabled = false;
       btn.innerText = "Watch Ad";
@@ -1908,11 +1879,8 @@ async function visitAdsterraLink() {
     return showToast(err.message);
   }
 
-  if (tg && tg.openLink) {
-    tg.openLink(directLink);
-  } else {
-    window.open(directLink, "_blank");
-  }
+  if (tg && tg.openLink) tg.openLink(directLink);
+  else window.open(directLink, "_blank");
 
   const waitMs = 15000;
   const startTime = Date.now();
@@ -1941,9 +1909,9 @@ async function visitAdsterraLink() {
 }
 
 function openExternalSmartUrl(url) {
-  const cleanUrl = String(url || "").trim();
-  if (!/^https?:\/\//i.test(cleanUrl)) return;
-  if (tg && tg.openTelegramLink && cleanUrl.startsWith("https://t.me/")) {
+  const cleanUrl = normalizeTaskUrl(url);
+  if (!cleanUrl) return;
+  if (tg && tg.openTelegramLink && /^https?:\/\/(t\.me|telegram\.me)\//i.test(cleanUrl)) {
     tg.openTelegramLink(cleanUrl);
   } else if (tg && tg.openLink) {
     tg.openLink(cleanUrl);
@@ -1956,8 +1924,8 @@ function completeSocialTask(taskId) {
   haptic();
   if (!isFirebaseLoaded || !isConfigLoaded || userData.completedSocial[taskId]) return;
 
-  const channelUrl = (CONFIG.telegramChannelUrl || "").trim();
-  if (!channelUrl || !/^https?:\/\//i.test(channelUrl)) {
+  const channelUrl = normalizeTaskUrl(CONFIG.telegramChannelUrl);
+  if (!channelUrl) {
     return showToast("Official channel task is currently unavailable.");
   }
 
@@ -2002,9 +1970,7 @@ function completeDynamicTask(taskId) {
 
   const timer = setInterval(async () => {
     remaining -= 1;
-    if (btn && remaining > 0) {
-      btn.innerText = `${remaining}s...`;
-    }
+    if (btn && remaining > 0) btn.innerText = `${remaining}s...`;
 
     if (remaining <= 0) {
       clearInterval(timer);
@@ -2036,9 +2002,7 @@ function initAdsgramTaskWidget() {
   if (!widget) return;
 
   const taskBlockId = String(CONFIG.adsgramTaskBlockId || "").trim();
-  if (taskBlockId) {
-    widget.setAttribute("data-block-id", taskBlockId);
-  }
+  if (taskBlockId) widget.setAttribute("data-block-id", taskBlockId);
 
   if (!adsgramTaskListenerAttached) {
     adsgramTaskListenerAttached = true;
@@ -2049,13 +2013,16 @@ function initAdsgramTaskWidget() {
 }
 
 // =========================================================
-// 14. Lucky Spin Wheel (Luminous Canvas + Physics & Sound)
+// 16. Lucky Spin Wheel (60fps Angle-Synced Ticks & No Redundant Redraw)
 // =========================================================
-function drawWheelOnCanvas(canvas) {
+function drawWheelOnCanvas(canvas, force = false) {
   if (!canvas || SPIN_SEGMENTS.length === 0) return;
-  const ctx = canvas.getContext("2d");
+  const sig = JSON.stringify(SPIN_SEGMENTS.map(s => [s.label, s.color]));
+  if (!force && canvas.dataset.drawnSig === sig) return;
+  canvas.dataset.drawnSig = sig;
 
-  const dpr = window.devicePixelRatio || 1;
+  const ctx = canvas.getContext("2d");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const size = 264;
   canvas.width = size * dpr;
   canvas.height = size * dpr;
@@ -2132,6 +2099,16 @@ function triggerPointerWobble() {
   ptr.classList.add("tick-wobble");
 }
 
+function getElementRotationDeg(el) {
+  const tr = getComputedStyle(el).transform;
+  if (!tr || tr === "none") return 0;
+  const vals = tr.split("(")[1]?.split(")")[0]?.split(",");
+  if (!vals || vals.length < 2) return 0;
+  let deg = Math.atan2(Number(vals[1]), Number(vals[0])) * (180 / Math.PI);
+  if (deg < 0) deg += 360;
+  return deg;
+}
+
 async function spinWheel() {
   haptic("medium");
   ensureAudioContext();
@@ -2139,7 +2116,7 @@ async function spinWheel() {
   if (isSpinning) return;
 
   if ((userData.spins || 0) <= 0) {
-    return showToast("No spins left! Claim daily bonus or complete tasks on Home.");
+    return showToast("No spins left! Claim daily bonus or complete tasks.");
   }
 
   const btnSpin = document.getElementById("btnSpinNow");
@@ -2174,13 +2151,24 @@ async function spinWheel() {
   currentWheelDeg += (5 * 360) + delta + jitter;
   canvas.style.transform = `rotate(${currentWheelDeg}deg)`;
 
-  const tickDelays = [160, 320, 500, 700, 920, 1170, 1460, 1800, 2200, 2680, 3240, 3850];
-  tickDelays.forEach(ms => setTimeout(() => {
+  // Real-time 60fps angle tracker for synced tick sound & pointer wobble
+  let lastSector = -1;
+  let lastTickAt = 0;
+  function trackWheelTicks() {
     if (!isSpinning) return;
-    hapticTick();
-    playWheelTickSound();
-    triggerPointerWobble();
-  }, ms));
+    const angle = getElementRotationDeg(canvas);
+    const sector = Math.floor(((angle + sliceDeg / 2) % 360) / sliceDeg);
+    const now = performance.now();
+    if (sector !== lastSector && now - lastTickAt > 45) {
+      lastSector = sector;
+      lastTickAt = now;
+      hapticTick();
+      playWheelTickSound();
+      triggerPointerWobble();
+    }
+    requestAnimationFrame(trackWheelTicks);
+  }
+  requestAnimationFrame(trackWheelTicks);
 
   setTimeout(() => {
     haptic("heavy");
@@ -2200,7 +2188,8 @@ async function spinWheel() {
       isTonWin
         ? "Credited directly to your withdrawable TON balance."
         : "Extra spins have been added to your spin balance.",
-      isTonWin ? getTonSvgIcon(36) : getUiIcon("wheel", 32)
+      isTonWin ? getTonSvgIcon(36) : getUiIcon("wheel", 32),
+      true
     );
 
     isSpinning = false;
@@ -2209,7 +2198,7 @@ async function spinWheel() {
 }
 
 // =========================================================
-// 15. Live Leaderboard Logic (Public Node Priority + Safe Fallback)
+// 17. Fast Leaderboard (Limited Query — Never Freezes)
 // =========================================================
 function normalizeLeaderboardEntries(snap) {
   const users = [];
@@ -2233,29 +2222,27 @@ function loadLeaderboardData() {
   const listEl = document.getElementById("leaderboardList");
   if (!listEl) return;
 
-  // Prefer lightweight public `leaderboard` node if available; fallback safely to `users`
-  db.ref("leaderboard").once("value", (lbSnap) => {
+  db.ref("leaderboard").limitToLast(100).once("value", (lbSnap) => {
     if (lbSnap.exists()) {
-      db.ref("leaderboard").on("value", (snap) => {
+      db.ref("leaderboard").limitToLast(100).on("value", (snap) => {
         cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
         renderLeaderboardUI();
       });
       return;
     }
 
-    db.ref("users").on("value", (snap) => {
+    // Safe bounded fallback so large user bases never hang client
+    db.ref("users").limitToLast(100).on("value", (snap) => {
       cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
       renderLeaderboardUI();
-    }, (err) => {
-      console.error("Leaderboard Error:", err);
+    }, () => {
       listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center; padding:16px 0;">Failed to load leaderboard.</p>`;
     });
   }, () => {
-    db.ref("users").on("value", (snap) => {
+    db.ref("users").limitToLast(100).on("value", (snap) => {
       cachedLeaderboardUsers = normalizeLeaderboardEntries(snap);
       renderLeaderboardUI();
-    }, (err) => {
-      console.error("Leaderboard Error:", err);
+    }, () => {
       listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center; padding:16px 0;">Failed to load leaderboard.</p>`;
     });
   });
@@ -2366,7 +2353,7 @@ function renderLeaderboardUI() {
 }
 
 // =========================================================
-// 16. Referral Functions
+// 18. Referral Functions
 // =========================================================
 function copyReferLink() {
   haptic();
@@ -2390,9 +2377,9 @@ function fallbackCopy(text) {
   ta.select();
   try {
     document.execCommand("copy");
-    showToast("Referral link copied to clipboard.");
+    showToast("Copied to clipboard.");
   } catch (e) {
-    showToast("Could not copy link.");
+    showToast("Could not copy.");
   }
   document.body.removeChild(ta);
 }
@@ -2406,15 +2393,12 @@ function shareReferLink() {
   const text = encodeURIComponent(`Spin the Lucky Wheel on ${APP_NAME}, win TON rewards, and claim free daily spins. Join me now:`);
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${text}`;
 
-  if (tg && tg.openTelegramLink) {
-    tg.openTelegramLink(shareUrl);
-  } else {
-    window.open(shareUrl, "_blank");
-  }
+  if (tg && tg.openTelegramLink) tg.openTelegramLink(shareUrl);
+  else window.open(shareUrl, "_blank");
 }
 
 // =========================================================
-// 17. TON Connect + Manual Address + Secure TON Withdraw
+// 19. TON Connect (Dark Theme) + Manual Address + Withdraw
 // =========================================================
 function isValidTonAddress(addr) {
   return /^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(String(addr || "").trim());
@@ -2458,9 +2442,8 @@ function initTonConnect() {
     if (botUsername) {
       try {
         tonConnectUI.uiOptions = {
-          actionsConfiguration: {
-            twaReturnUrl: `https://t.me/${botUsername}?startapp=withdraw`
-          }
+          uiPreferences: { theme: "DARK", borderRadius: "m" },
+          actionsConfiguration: { twaReturnUrl: `https://t.me/${botUsername}?startapp=withdraw` }
         };
       } catch (e) {}
     }
@@ -2468,9 +2451,9 @@ function initTonConnect() {
   }
 
   if (!window.TON_CONNECT_UI) {
-    if (tonConnectRetryCount < 15) {
+    if (tonConnectRetryCount < 12) {
       tonConnectRetryCount += 1;
-      setTimeout(initTonConnect, 400);
+      setTimeout(initTonConnect, 350);
     }
     return;
   }
@@ -2482,7 +2465,11 @@ function initTonConnect() {
 
   const tcOptions = {
     manifestUrl: manifestUrl,
-    buttonRootId: "ton-connect-btn"
+    buttonRootId: "ton-connect-btn",
+    uiPreferences: {
+      theme: "DARK",
+      borderRadius: "m"
+    }
   };
 
   if (botUsername) {
@@ -2492,10 +2479,7 @@ function initTonConnect() {
   }
 
   tonConnectUI = new window.TON_CONNECT_UI.TonConnectUI(tcOptions);
-
-  tonConnectUI.onStatusChange((wallet) => {
-    syncTonConnectWalletToServer(wallet);
-  });
+  tonConnectUI.onStatusChange((wallet) => syncTonConnectWalletToServer(wallet));
 }
 
 async function saveManualTonAddress() {
@@ -2518,10 +2502,7 @@ async function saveManualTonAddress() {
 }
 
 function fillMaxWithdraw() {
-  haptic();
-  const input = document.getElementById("withdrawAmount");
-  if (!input) return;
-  input.value = roundTon(userData.tonBalance).toFixed(4);
+  setWithdrawAmount("MAX");
 }
 
 async function submitWithdraw(e) {
@@ -2558,7 +2539,8 @@ async function submitWithdraw(e) {
       "Withdrawal Requested",
       `${tonAmountNum.toFixed(4)} TON`,
       "Your TON payout request has been queued and will be processed within 1–24 hours.",
-      getTonSvgIcon(36)
+      getTonSvgIcon(36),
+      true
     );
   } catch (err) {
     showToast(err.message || "Failed to submit withdrawal request.");
@@ -2570,10 +2552,10 @@ async function submitWithdraw(e) {
 }
 
 // =========================================================
-// 18. App Bootstrap
+// 20. Ultra-Fast Parallel App Bootstrap
 // =========================================================
-document.addEventListener("DOMContentLoaded", async () => {
-  injectDynamicStylesAndLoader();
+document.addEventListener("DOMContentLoaded", () => {
+  injectDynamicStylesAndOverlays();
 
   if (!USER_ID) {
     renderBlockedScreen(
@@ -2583,27 +2565,30 @@ document.addEventListener("DOMContentLoaded", async () => {
     return;
   }
 
-  // Return directly to Withdraw page when redirected back from Telegram Wallet (@wallet)
   const startParam = String(tg?.initDataUnsafe?.start_param || "").trim();
-  if (startParam === "withdraw" && !window.location.pathname.endsWith("withdraw.html")) {
-    markAppEntered();
-    window.location.replace("withdraw.html");
-    return;
+  if (startParam === "withdraw") {
+    if (!switchTab("withdraw") && !window.location.pathname.endsWith("withdraw.html")) {
+      markAppEntered();
+      window.location.replace("withdraw.html");
+      return;
+    }
   }
 
-  hydrateUiFromSessionCache();
+  // Instant 0ms render from local cache
+  hydrateUiFromCache();
   rebuildMergedTasks();
   drawSpinWheel();
   renderAll();
-  fetchLiveTonPrice();
 
-  initDynamicTasksListener();
-  await initFirebaseConfigListener();
-  if (!CONFIG.maintenanceMode) {
-    await initUserInFirebase();
-    loadLeaderboardData();
-    loadPublicPayoutsData();
-  } else {
+  if (hasHydratedCache) {
     hideSpinLoader(true);
   }
+
+  // Parallel non-blocking listeners & network calls
+  initFirebaseConfigListener();
+  initDynamicTasksListener();
+  initUserInFirebase();
+  loadLeaderboardData();
+  loadPublicPayoutsData();
+  fetchLiveTonPrice();
 });
