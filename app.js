@@ -21,7 +21,7 @@ const db = firebase.database();
 // =========================================================
 const WORKER_URLS = [
   "https://security-domen-4cea.mh3755904.workers.dev",
-  "https://YOUR-SECOND-WORKER.workers.dev" // এখানে আপনার ২য় Cloudflare Worker লিংক বসান
+  "https://icy-unit-1ee7.mh3755904.workers.dev" // এখানে আপনার ২য় Cloudflare Worker লিংক বসান
 ];
 
 let preferredWorkerIdx = 0;
