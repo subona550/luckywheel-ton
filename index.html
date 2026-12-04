@@ -16,7 +16,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
   <script src="https://sad.adsgram.ai/js/sad.min.js"></script>
 
-  <link rel="stylesheet" href="style.css?v=5.0" />
+  <link rel="stylesheet" href="style.css?v=6.0" />
 </head>
 <body>
 
@@ -53,7 +53,7 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
           </div>
           <div class="notice-pro-text">
-            <strong>Update:</strong> Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and complete partner tasks for extra spins!
+            <strong>Update:</strong> Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and promote your own channels, bots or websites!
           </div>
         </div>
       </div>
@@ -70,10 +70,15 @@
         <div id="homeTonUsd" class="usd-sub-pill"></div>
         <div class="balance-sub">
           <span>Available Spins: <strong style="color:#fde047;"><span id="homeSpins">0</span></strong></span>
-          <button type="button" class="btn btn-warning btn-sm" onclick="switchTab('spin')">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>
-            <span>Spin Now</span>
-          </button>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button type="button" class="btn btn-outline btn-sm" style="background:rgba(15,23,42,0.45); border-color:rgba(255,255,255,0.28); color:#fff;" onclick="openPromoteHub('create')">
+              Promote
+            </button>
+            <button type="button" class="btn btn-warning btn-sm" onclick="switchTab('spin')">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>
+              <span>Spin Now</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -182,7 +187,21 @@
         <button type="button" id="btnTgJoin" class="btn btn-accent btn-sm" style="min-width:78px;" onclick="completeSocialTask('tg_channel')">Join</button>
       </div>
 
-      <!-- Dynamic Firebase Promote Channels & Bots Render Here -->
+      <!-- Self-Serve Promote & Deposit CTA Banner -->
+      <div id="promoteCtaBanner" class="promote-cta-card">
+        <div class="promote-cta-left">
+          <div class="promote-cta-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
+          </div>
+          <div style="min-width:0;">
+            <div class="promote-cta-title">Promote Your Channel or Website</div>
+            <div class="promote-cta-sub">Use your balance or deposit TON • Real-time & Proof Verified</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="openPromoteHub('create')">Promote</button>
+      </div>
+
+      <!-- Dynamic Firebase Promote Channels, Bots & Proof Tasks Render Here -->
       <div id="dynamicTasksList"></div>
 
       <div class="banner-slot" style="display:none;"></div>
@@ -368,6 +387,19 @@
         </div>
       </div>
 
+      <div class="promote-cta-card">
+        <div class="promote-cta-left">
+          <div class="promote-cta-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
+          </div>
+          <div style="min-width:0;">
+            <div class="promote-cta-title">Advertiser Deposit & Campaigns</div>
+            <div class="promote-cta-sub">Deposit TON or use balance to promote tasks & websites</div>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" onclick="openPromoteHub('deposit')">Deposit</button>
+      </div>
+
       <div class="card">
         <div class="section-title">
           <span class="title-with-icon">
@@ -485,6 +517,6 @@
     </button>
   </nav>
 
-  <script src="app.js?v=5.0"></script>
+  <script src="app.js?v=6.0"></script>
 </body>
 </html>

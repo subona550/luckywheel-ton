@@ -19,8 +19,8 @@ const db = firebase.database();
 // =========================================================
 // 2. Dual Split API Architecture (100% Secure Service Split)
 // =========================================================
-// Worker 1 (CORE): Auth, Bot-Start Gate, Referral, Spin, Wallet, Withdraw
-// Worker 2 (REWARDS): Daily Bonus, Ads, Tasks, Leaderboard & Payout Sync
+// Worker 1 (CORE): Auth, Bot-Start, Spin, Wallet, Withdraw, Deposit, Promote Escrow
+// Worker 2 (REWARDS): Daily Bonus, Ads, Tasks, Real-Time Join, Proof Submit/Review
 const API_NODES = {
   core: "https://security-domen-4cea.mh3755904.workers.dev",
   rewards: "https://icy-unit-1ee7.mh3755904.workers.dev"
@@ -31,7 +31,10 @@ const CORE_ENDPOINTS = new Set([
   "/api/verify-start",
   "/api/spin",
   "/api/wallet",
-  "/api/withdraw"
+  "/api/withdraw",
+  "/api/deposit/verify",
+  "/api/promote/create",
+  "/api/promote/manage"
 ]);
 
 const inFlightRequests = new Map();
@@ -73,7 +76,7 @@ function generateRequestNonce() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-async function fetchWithTimeout(url, options, timeoutMs = 7000) {
+async function fetchWithTimeout(url, options, timeoutMs = 9000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -100,6 +103,7 @@ async function callApi(endpoint, body = {}, options = {}) {
 
   const nonce = generateRequestNonce();
   const reqTs = String(getServerNow());
+  const timeoutMs = Number(options.timeoutMs || 9000);
 
   const runRequest = (async () => {
     let lastError = null;
@@ -119,7 +123,7 @@ async function callApi(endpoint, body = {}, options = {}) {
             "X-Api-Node": node
           },
           body: JSON.stringify(body)
-        }, 7000);
+        }, timeoutMs);
       } catch (err) {
         lastError = new Error(
           err?.name === "AbortError"
@@ -132,12 +136,10 @@ async function callApi(endpoint, body = {}, options = {}) {
 
       const data = await res.json().catch(() => ({}));
 
-      // Never failover on security/validation rejections (400, 401, 403, 422)
       if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 422) {
         throw new Error(data.error || "Security validation failed.");
       }
 
-      // Failover only if split route is missing (404) or node is busy/down (429, 5xx)
       if ((res.status === 404 || res.status === 429 || res.status >= 500) && i < urls.length - 1) {
         lastError = new Error(data.error || "Switching API node...");
         continue;
@@ -177,6 +179,18 @@ const DEFAULT_SPIN_SEGMENTS = [
   { label: "0.003 TON",  type: "ton",  value: 0.003,  weight: 3,  color: "#4f46e5" }
 ];
 
+const DEFAULT_PROMOTE_PRICING = {
+  minDepositTon: 0.05,
+  minClicks: 10,
+  maxClicks: 5000,
+  costPerClickByReward: {
+    "1": 0.002,
+    "2": 0.0035,
+    "3": 0.005
+  },
+  joinMultiplier: 1.5
+};
+
 const DEFAULT_CONFIG = {
   botUsername: "",
   requireBotStart: true,
@@ -189,11 +203,13 @@ const DEFAULT_CONFIG = {
   payoutChannelUrl: "",
   supportUrl: "",
   tonConnectManifestUrl: "",
-  noticeText: "Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and complete partner tasks for extra spins!",
+  treasuryTonAddress: "",
+  noticeText: "Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and promote your own channels, bots or websites!",
   maintenanceMode: false,
   maintenanceMessage: "Scheduled maintenance is currently in progress. Please check back shortly.",
   welcomeSpins: 3,
   minWithdrawTon: 0.05,
+  promotePricing: DEFAULT_PROMOTE_PRICING,
   rewardSpins: {
     dailyBonus: 2,
     adsgram: 1,
@@ -279,6 +295,7 @@ let userData = {
   photoUrl: tgUser?.photo_url || "",
   spins: 0,
   tonBalance: 0,
+  adBalance: 0,
   totalTonEarned: 0,
   totalSpins: 0,
   totalTasks: 0,
@@ -290,6 +307,7 @@ let userData = {
   lastResetDate: "",
   dailyCounts: { adsgram: 0, monetag: 0, adsterra: 0 },
   completedSocial: {},
+  submittedProofs: {},
   tonAddress: "",
   walletType: "",
   spinHistory: {},
@@ -305,6 +323,7 @@ let isAdsgramRunning = false;
 let isMonetagRunning = false;
 let isTgTaskRunning = false;
 let runningDynamicTasks = {};
+let openedJoinTasks = {};
 let currentWheelDeg = 0;
 let activeLeaderboardTab = "ton";
 let cachedLeaderboardUsers = [];
@@ -320,6 +339,17 @@ let loadedMonetagZone = "";
 let loadedBannerKey = "";
 let tonUsdPrice = 0;
 let renderRafId = null;
+
+// Promote & Proof Modal States
+let activePromoteSubTab = "create";
+let selectedPromoteCategory = "tg_join";
+let selectedPayWallet = "adBalance";
+let currentProofTaskId = "";
+let currentProofScreenshotData = "";
+let currentCodeTaskId = "";
+let currentReviewTaskId = "";
+let reviewProofsListenerRef = null;
+let cachedReviewProofs = [];
 
 let isConfigListening = false;
 let isTasksListening = false;
@@ -551,7 +581,7 @@ function renderUsdEstimates() {
 }
 
 // =========================================================
-// 8. Instant Zero-Lag Cache, Super Spin Getup Styles & Overlays
+// 8. Instant Cache, Super Styles, Promote & Proof Modals
 // =========================================================
 const loaderStartTime = Date.now();
 let loaderHideScheduled = false;
@@ -618,63 +648,166 @@ function injectDynamicStylesAndOverlays() {
     style.id = "dynamicEnhancementStyles";
     style.textContent = `
       #appSpinLoader {
-        position: fixed;
-        inset: 0;
-        width: 100vw;
-        height: 100dvh;
-        background:
-          radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.22), transparent 45%),
-          radial-gradient(circle at 80% 80%, rgba(139, 92, 246, 0.22), transparent 45%),
-          #070b16;
-        z-index: 99999;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
-        gap: 20px;
-        transition: opacity 0.28s ease, visibility 0.28s ease;
+        position: fixed; inset: 0; width: 100vw; height: 100dvh;
+        background: radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.22), transparent 45%),
+          radial-gradient(circle at 80% 80%, rgba(139, 92, 246, 0.22), transparent 45%), #070b16;
+        z-index: 99999; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        padding: 24px; gap: 20px; transition: opacity 0.28s ease, visibility 0.28s ease;
       }
-      #appSpinLoader.hidden {
-        opacity: 0;
-        visibility: hidden;
-        pointer-events: none;
-      }
-      #loaderSpinWheelCanvas {
-        width: 100%;
-        height: 100%;
-        display: block;
-        animation: appLoaderRotate 1.2s linear infinite;
-        will-change: transform;
-      }
+      #appSpinLoader.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+      #loaderSpinWheelCanvas { width: 100%; height: 100%; display: block; animation: appLoaderRotate 1.2s linear infinite; will-change: transform; }
       .spin-loader-glow {
-        position: absolute;
-        inset: -20px;
-        border-radius: 50%;
+        position: absolute; inset: -20px; border-radius: 50%;
         background: radial-gradient(circle, rgba(56, 189, 248, 0.36), rgba(139, 92, 246, 0.2) 55%, transparent 72%);
-        filter: blur(16px);
-        pointer-events: none;
+        filter: blur(16px); pointer-events: none;
       }
       .spin-loader-title {
-        font-size: 21px;
-        font-weight: 800;
+        font-size: 21px; font-weight: 800;
         background: linear-gradient(90deg, #38bdf8, #a78bfa, #fbbf24);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        text-align: center;
+        -webkit-background-clip: text; -webkit-text-fill-color: transparent; text-align: center;
       }
-      .spin-loader-sub {
-        font-size: 13px;
-        color: #cbd5e1;
-        text-align: center;
-        margin-top: 6px;
+      .spin-loader-sub { font-size: 13px; color: #cbd5e1; text-align: center; margin-top: 6px; }
+      @keyframes appLoaderRotate { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+      /* ===== PROMOTE & SELF-SERVE CAMPAIGN HUB ===== */
+      .promote-cta-card {
+        background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(139, 92, 246, 0.18));
+        border: 1px solid rgba(56, 189, 248, 0.36);
+        border-top: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 18px;
+        padding: 14px;
+        margin-bottom: 13px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        box-shadow: 0 10px 26px rgba(14, 165, 233, 0.14);
       }
-      @keyframes appLoaderRotate {
-        0% { transform: rotate(0deg); }
-        100% { transform: rotate(360deg); }
+      .promote-cta-left { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1; }
+      .promote-cta-icon {
+        width: 44px; height: 44px; border-radius: 13px; flex-shrink: 0;
+        background: linear-gradient(135deg, #38bdf8, #6366f1);
+        color: #fff; display: flex; align-items: center; justify-content: center;
+        box-shadow: 0 6px 16px rgba(56, 189, 248, 0.35);
+      }
+      .promote-cta-title { font-size: 13.5px; font-weight: 800; color: #f8fafc; }
+      .promote-cta-sub { font-size: 11.5px; color: #cbd5e1; margin-top: 2px; line-height: 1.35; }
+
+      .sheet-overlay {
+        position: fixed; inset: 0; background: rgba(4, 7, 16, 0.84);
+        backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+        z-index: 9500; display: none; align-items: flex-end; justify-content: center;
+        padding: 0;
+      }
+      .sheet-overlay.show { display: flex; }
+      .sheet-panel {
+        width: 100%; max-width: 480px; max-height: 92dvh;
+        background: linear-gradient(180deg, #0f172a 0%, #070b16 100%);
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        border-bottom: none; border-radius: 24px 24px 0 0;
+        padding: 16px 15px calc(22px + env(safe-area-inset-bottom));
+        overflow-y: auto; -webkit-overflow-scrolling: touch;
+        box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.65);
+        animation: sheetSlideUp 0.22s ease-out;
+      }
+      @keyframes sheetSlideUp {
+        from { transform: translateY(30px); opacity: 0; }
+        to { transform: translateY(0); opacity: 1; }
+      }
+      .sheet-header {
+        display: flex; align-items: center; justify-content: space-between;
+        padding-bottom: 12px; margin-bottom: 12px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+        position: sticky; top: -16px; background: #0f172a; z-index: 5; padding-top: 4px;
+      }
+      .sheet-title { font-size: 16px; font-weight: 800; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+      .sheet-close-btn {
+        width: 32px; height: 32px; border-radius: 50%; border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(30, 41, 59, 0.8); color: #cbd5e1; font-size: 16px; font-weight: 700;
+        cursor: pointer; display: flex; align-items: center; justify-content: center;
       }
 
-      /* ===== SPIN SUPER GETUP (LUXURY PRO DESIGN) ===== */
+      .sub-tabs-bar {
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+        background: rgba(6, 10, 20, 0.88); border: 1px solid rgba(148, 163, 184, 0.16);
+        border-radius: 13px; padding: 4px; margin-bottom: 14px;
+      }
+      .sub-tab-btn {
+        border: none; border-radius: 9px; padding: 9px 6px; font-size: 11.5px; font-weight: 700;
+        background: transparent; color: #94a3b8; cursor: pointer; transition: all 0.15s;
+      }
+      .sub-tab-btn.active {
+        background: linear-gradient(135deg, #38bdf8, #2563eb); color: #fff;
+      }
+
+      .cat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 12px; }
+      .cat-chip {
+        text-align: left; padding: 9px 10px; border-radius: 12px;
+        background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(148, 163, 184, 0.2);
+        color: #cbd5e1; cursor: pointer; transition: all 0.15s;
+      }
+      .cat-chip.active {
+        background: rgba(56, 189, 248, 0.16); border-color: #38bdf8; color: #f8fafc;
+        box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+      }
+      .cat-chip-name { font-size: 11.5px; font-weight: 800; display: block; }
+      .cat-chip-tag { font-size: 10px; color: #34d399; font-weight: 600; margin-top: 2px; display: block; }
+
+      .wallet-choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+      .wallet-choice-card {
+        padding: 10px; border-radius: 12px; text-align: left; cursor: pointer;
+        background: rgba(6, 10, 20, 0.78); border: 1px solid rgba(148, 163, 184, 0.2);
+        color: #cbd5e1;
+      }
+      .wallet-choice-card.active {
+        background: rgba(16, 185, 129, 0.14); border-color: #34d399; color: #f8fafc;
+      }
+      .wallet-choice-lbl { font-size: 10.5px; color: #94a3b8; font-weight: 600; }
+      .wallet-choice-val { font-size: 13px; font-weight: 800; color: #7dd3fc; margin-top: 3px; }
+
+      .cost-summary-box {
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(56, 189, 248, 0.12));
+        border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 13px;
+        padding: 11px 13px; margin-bottom: 12px; font-size: 12px;
+      }
+      .cost-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; color: #cbd5e1; }
+      .cost-row:last-child { margin-bottom: 0; padding-top: 6px; border-top: 1px solid rgba(148, 163, 184, 0.16); font-weight: 800; color: #f8fafc; font-size: 13.5px; }
+
+      .verify-badge {
+        display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 700;
+        padding: 2px 7px; border-radius: 999px; margin-top: 4px; margin-left: 4px;
+      }
+      .vb-auto { background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35); color: #7dd3fc; }
+      .vb-proof { background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.35); color: #fde047; }
+      .vb-pending { background: rgba(245, 158, 11, 0.18); border: 1px solid rgba(245, 158, 11, 0.45); color: #fbbf24; }
+      .vb-rejected { background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.45); color: #f87171; }
+
+      .proof-upload-box {
+        border: 1.5px dashed rgba(56, 189, 248, 0.45); border-radius: 14px;
+        background: rgba(6, 10, 20, 0.72); padding: 14px; text-align: center;
+        cursor: pointer; margin-bottom: 12px;
+      }
+      .proof-preview-img {
+        max-width: 100%; max-height: 220px; border-radius: 10px;
+        margin-top: 8px; border: 1px solid rgba(148, 163, 184, 0.25); object-fit: contain;
+      }
+
+      .campaign-card {
+        background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 15px; padding: 12px; margin-bottom: 10px;
+      }
+      .campaign-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+      .proof-review-item {
+        background: rgba(6, 10, 20, 0.85); border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 14px; padding: 12px; margin-bottom: 10px;
+      }
+      .info-alert-box {
+        background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.3);
+        border-radius: 11px; padding: 9px 11px; font-size: 11.5px; color: #bae6fd;
+        line-height: 1.45; margin-bottom: 11px;
+      }
+
+      /* ===== SPIN SUPER GETUP & CORE OVERLAYS ===== */
       .spin-hero-card.super-getup {
         background:
           radial-gradient(circle at 50% 0%, rgba(251, 191, 36, 0.16), transparent 45%),
@@ -684,227 +817,58 @@ function injectDynamicStylesAndOverlays() {
         border: 1px solid rgba(56, 189, 248, 0.28);
         border-top: 1px solid rgba(251, 191, 36, 0.42);
         box-shadow: 0 20px 44px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14);
-        position: relative;
-        overflow: hidden;
+        position: relative; overflow: hidden;
       }
-      .spin-pro-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        margin-bottom: 12px;
-      }
+      .spin-pro-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
       .spin-pro-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 4px 10px;
-        border-radius: 999px;
-        font-size: 10.5px;
-        font-weight: 800;
-        letter-spacing: 0.6px;
-        text-transform: uppercase;
-        color: #fde047;
-        background: linear-gradient(90deg, rgba(251, 191, 36, 0.18), rgba(245, 158, 11, 0.1));
+        display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+        font-size: 10.5px; font-weight: 800; letter-spacing: 0.6px; text-transform: uppercase;
+        color: #fde047; background: linear-gradient(90deg, rgba(251, 191, 36, 0.18), rgba(245, 158, 11, 0.1));
         border: 1px solid rgba(251, 191, 36, 0.42);
       }
-      .spin-live-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #34d399;
-        box-shadow: 0 0 8px #34d399;
-        animation: pulseLiveDot 1.4s ease-in-out infinite;
-      }
-      @keyframes pulseLiveDot {
-        0%, 100% { transform: scale(1); opacity: 1; }
-        50% { transform: scale(1.35); opacity: 0.65; }
-      }
-      .super-getup .wheel-outer-ring {
-        background: conic-gradient(from 0deg, #fde047, #38bdf8, #a78bfa, #34d399, #f59e0b, #fde047);
-        box-shadow:
-          0 0 42px rgba(56, 189, 248, 0.42),
-          0 0 22px rgba(251, 191, 36, 0.25),
-          inset 0 0 16px rgba(0, 0, 0, 0.72);
-      }
-      .super-getup .wheel-hub {
-        background: radial-gradient(circle at 30% 30%, #fef08a, #f59e0b 68%, #b45309);
-        border: 4px solid #060a14;
-        box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.6), 0 6px 18px rgba(251, 191, 36, 0.55);
-      }
-      .btn-spin-ready {
-        background: linear-gradient(135deg, #fde047 0%, #f97316 52%, #ec4899 100%);
-        color: #ffffff;
-        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-        box-shadow: 0 10px 26px rgba(249, 115, 22, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.42);
-        animation: spinBtnGlow 2.2s ease-in-out infinite;
-      }
-      @keyframes spinBtnGlow {
-        0%, 100% { box-shadow: 0 8px 22px rgba(249, 115, 22, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.4); }
-        50% { box-shadow: 0 10px 30px rgba(251, 191, 36, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.55); }
-      }
-      .spin-quick-stats {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 7px;
-        margin-bottom: 16px;
-      }
-      .spin-qstat-box {
-        background: rgba(6, 10, 20, 0.72);
-        border: 1px solid rgba(148, 163, 184, 0.16);
-        border-radius: 12px;
-        padding: 8px 6px;
-        text-align: center;
-      }
-      .spin-qstat-val {
-        font-size: 13px;
-        font-weight: 800;
-        color: #f8fafc;
-        font-variant-numeric: tabular-nums;
-      }
-      .spin-qstat-lbl {
-        font-size: 10px;
-        color: #94a3b8;
-        margin-top: 2px;
-        font-weight: 600;
-      }
-      .wheel-pointer.tick-wobble {
-        animation: pointerWobble 0.11s ease-out;
-        transform-origin: top center;
-      }
-      @keyframes pointerWobble {
-        0% { transform: translateX(-50%) rotate(0deg); }
-        45% { transform: translateX(-50%) rotate(-16deg); }
-        100% { transform: translateX(-50%) rotate(0deg); }
-      }
+      .spin-live-dot { width: 7px; height: 7px; border-radius: 50%; background: #34d399; box-shadow: 0 0 8px #34d399; animation: pulseLiveDot 1.4s ease-in-out infinite; }
+      @keyframes pulseLiveDot { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.65; } }
+      .spin-quick-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 16px; }
+      .spin-qstat-box { background: rgba(6, 10, 20, 0.72); border: 1px solid rgba(148, 163, 184, 0.16); border-radius: 12px; padding: 8px 6px; text-align: center; }
+      .spin-qstat-val { font-size: 13px; font-weight: 800; color: #f8fafc; font-variant-numeric: tabular-nums; }
+      .spin-qstat-lbl { font-size: 10px; color: #94a3b8; margin-top: 2px; font-weight: 600; }
+      .wheel-pointer.tick-wobble { animation: pointerWobble 0.11s ease-out; transform-origin: top center; }
+      @keyframes pointerWobble { 0% { transform: translateX(-50%) rotate(0deg); } 45% { transform: translateX(-50%) rotate(-16deg); } 100% { transform: translateX(-50%) rotate(0deg); } }
 
-      /* ===== PAYMENT LEADERBOARD & 3-TAB STYLES ===== */
-      .lb-tabs.three-tabs {
-        grid-template-columns: repeat(3, 1fr);
-      }
-      .lb-tabs.three-tabs .lb-tab-btn {
-        font-size: 11px;
-        padding: 9px 6px;
-      }
-      .payout-summary-banner {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 8px;
-        margin-bottom: 12px;
-      }
+      .lb-tabs.three-tabs { grid-template-columns: repeat(3, 1fr); }
+      .lb-tabs.three-tabs .lb-tab-btn { font-size: 11px; padding: 9px 6px; }
+      .payout-summary-banner { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
       .payout-sum-card {
         background: linear-gradient(135deg, rgba(16, 185, 129, 0.15), rgba(14, 165, 233, 0.12));
-        border: 1px solid rgba(52, 211, 153, 0.35);
-        border-radius: 14px;
-        padding: 10px 12px;
-        text-align: center;
+        border: 1px solid rgba(52, 211, 153, 0.35); border-radius: 14px; padding: 10px 12px; text-align: center;
       }
-      .payout-sum-val {
-        font-size: 15px;
-        font-weight: 800;
-        color: #34d399;
-        font-variant-numeric: tabular-nums;
-      }
-      .payout-sum-lbl {
-        font-size: 10.5px;
-        color: #cbd5e1;
-        margin-top: 2px;
-        font-weight: 600;
-      }
+      .payout-sum-val { font-size: 15px; font-weight: 800; color: #34d399; font-variant-numeric: tabular-nums; }
+      .payout-sum-lbl { font-size: 10.5px; color: #cbd5e1; margin-top: 2px; font-weight: 600; }
 
-      /* ===== BOT START GATE OVERLAY ===== */
       #botStartGateOverlay {
-        position: fixed;
-        inset: 0;
-        background:
-          radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.2), transparent 45%),
-          radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.16), transparent 45%),
-          rgba(6, 10, 20, 0.96);
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
-        z-index: 9998;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
+        position: fixed; inset: 0;
+        background: radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.2), transparent 45%),
+          radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.16), transparent 45%), rgba(6, 10, 20, 0.96);
+        backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); z-index: 9998;
+        display: flex; align-items: center; justify-content: center; padding: 20px;
       }
       .bot-gate-card {
-        width: 100%;
-        max-width: 370px;
+        width: 100%; max-width: 370px;
         background: linear-gradient(180deg, rgba(20, 31, 56, 0.96), rgba(11, 18, 34, 0.98));
-        border: 1px solid rgba(56, 189, 248, 0.35);
-        border-top: 1px solid rgba(255, 255, 255, 0.2);
-        border-radius: 24px;
-        padding: 26px 20px;
-        text-align: center;
-        box-shadow: 0 24px 54px rgba(0, 0, 0, 0.65);
+        border: 1px solid rgba(56, 189, 248, 0.35); border-top: 1px solid rgba(255, 255, 255, 0.2);
+        border-radius: 24px; padding: 26px 20px; text-align: center; box-shadow: 0 24px 54px rgba(0, 0, 0, 0.65);
       }
       .bot-gate-icon {
-        width: 68px;
-        height: 68px;
-        margin: 0 auto 14px;
-        border-radius: 22px;
+        width: 68px; height: 68px; margin: 0 auto 14px; border-radius: 22px;
         background: linear-gradient(135deg, rgba(56, 189, 248, 0.22), rgba(16, 185, 129, 0.22));
-        border: 1px solid rgba(56, 189, 248, 0.45);
-        color: #38bdf8;
-        display: flex;
-        align-items: center;
-        justify-content: center;
+        border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8;
+        display: flex; align-items: center; justify-content: center;
       }
       .bot-gate-steps {
-        text-align: left;
-        background: rgba(6, 10, 20, 0.72);
-        border: 1px solid rgba(148, 163, 184, 0.16);
-        border-radius: 14px;
-        padding: 12px 14px;
-        margin: 14px 0 18px;
-        font-size: 12px;
-        color: #cbd5e1;
-        line-height: 1.65;
+        text-align: left; background: rgba(6, 10, 20, 0.72); border: 1px solid rgba(148, 163, 184, 0.16);
+        border-radius: 14px; padding: 12px 14px; margin: 14px 0 18px; font-size: 12px; color: #cbd5e1; line-height: 1.65;
       }
 
-      /* ===== STANDARD ENHANCEMENTS ===== */
-      .notice-pro-wrap { display: flex; align-items: flex-start; gap: 10px; }
-      .notice-pro-icon {
-        width: 28px; height: 28px; border-radius: 9px;
-        background: rgba(56, 189, 248, 0.18); border: 1px solid rgba(56, 189, 248, 0.35);
-        color: #38bdf8; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px;
-      }
-      .notice-pro-text { font-size: 12px; color: #cbd5e1; line-height: 1.5; }
-      .notice-pro-text strong { color: #f8fafc; }
-      .usd-sub-pill { font-size: 11.5px; font-weight: 600; color: rgba(240, 249, 255, 0.85); margin-top: -4px; margin-bottom: 10px; position: relative; }
-      .sound-toggle-btn {
-        background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.28);
-        color: #cbd5e1; border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 600;
-        display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
-      }
-      .odds-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-      .odds-item {
-        background: rgba(7, 12, 24, 0.72); border: 1px solid rgba(148, 163, 184, 0.15);
-        border-radius: 11px; padding: 8px 10px; display: flex; align-items: center; justify-content: space-between; font-size: 12px;
-      }
-      .odds-left { display: flex; align-items: center; gap: 7px; font-weight: 700; color: #f8fafc; }
-      .odds-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
-      .odds-pct { font-size: 11px; font-weight: 700; color: #7dd3fc; font-variant-numeric: tabular-nums; }
-      .bg-bot     { background: rgba(99, 102, 241, 0.16); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.34); }
-      .bg-youtube { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.32); }
-      .bg-twitter { background: rgba(56, 189, 248, 0.16); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.32); }
-      .bg-star    { background: rgba(251, 191, 36, 0.16); color: #fbbf24; border: 1px solid rgba(251, 191, 36, 0.32); }
-      .bg-gift    { background: rgba(168, 85, 247, 0.16); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.32); }
-      .bg-web     { background: rgba(14, 165, 233, 0.16); color: #38bdf8; border: 1px solid rgba(14, 165, 233, 0.32); }
-      .tx-explorer-link { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; color: #38bdf8; text-decoration: none; margin-top: 3px; }
-      .withdraw-meta-box {
-        display: flex; justify-content: space-between; gap: 8px; background: rgba(7, 12, 24, 0.68);
-        border: 1px solid rgba(148, 163, 184, 0.15); border-radius: 10px; padding: 9px 11px;
-        font-size: 11px; color: #94a3b8; margin-bottom: 12px;
-      }
-      .preset-chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
-      .preset-chip {
-        background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.24);
-        color: #cbd5e1; border-radius: 9px; padding: 7px 4px; font-size: 11px; font-weight: 700;
-        cursor: pointer; text-align: center; transition: all 0.15s;
-      }
-      .preset-chip:active { transform: scale(0.95); border-color: #38bdf8; color: #38bdf8; }
       #winModalOverlay {
         position: fixed; inset: 0; background: rgba(5, 8, 17, 0.78); backdrop-filter: blur(10px);
         -webkit-backdrop-filter: blur(10px); z-index: 9999; display: flex; align-items: center;
@@ -985,6 +949,279 @@ function injectDynamicStylesAndOverlays() {
     });
     document.body.appendChild(modal);
   }
+
+  injectPromoteAndProofModals();
+}
+
+function injectPromoteAndProofModals() {
+  if (!document.body) return;
+
+  // 1. Self-Serve Promote & TON Deposit Sheet Modal
+  if (!document.getElementById("promoteHubOverlay")) {
+    const hub = document.createElement("div");
+    hub.id = "promoteHubOverlay";
+    hub.className = "sheet-overlay";
+    hub.innerHTML = `
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <div class="sheet-title">${getUiIcon("megaphone", 18)} <span>Promote & Deposit Hub</span></div>
+          <button type="button" class="sheet-close-btn" onclick="closePromoteHub()">✕</button>
+        </div>
+
+        <div class="sub-tabs-bar">
+          <button type="button" id="promTabCreate" class="sub-tab-btn active" onclick="switchPromoteSubTab('create')">Create Task</button>
+          <button type="button" id="promTabDeposit" class="sub-tab-btn" onclick="switchPromoteSubTab('deposit')">Deposit TON</button>
+          <button type="button" id="promTabMine" class="sub-tab-btn" onclick="switchPromoteSubTab('mine')">My Campaigns</button>
+        </div>
+
+        <!-- SUB-TAB 1: CREATE CAMPAIGN -->
+        <div id="promoteSubCreate">
+          <form onsubmit="submitPromoteCampaign(event)">
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px; font-weight:700;">1. Select Task & Verification Type</div>
+            <div class="cat-grid">
+              <button type="button" class="cat-chip active" data-cat="tg_join" onclick="selectPromoteCategory('tg_join')">
+                <span class="cat-chip-name">TG Channel / Group</span>
+                <span class="cat-chip-tag">Real-Time Join Check</span>
+              </button>
+              <button type="button" class="cat-chip" data-cat="tg_view_code" onclick="selectPromoteCategory('tg_view_code')">
+                <span class="cat-chip-name">TG Post View (Code)</span>
+                <span class="cat-chip-tag">Instant Code Verify</span>
+              </button>
+              <button type="button" class="cat-chip" data-cat="website" onclick="selectPromoteCategory('website')">
+                <span class="cat-chip-name">Website / Direct Link</span>
+                <span class="cat-chip-tag">Timer Visit</span>
+              </button>
+              <button type="button" class="cat-chip" data-cat="proof_custom" onclick="selectPromoteCategory('proof_custom')">
+                <span class="cat-chip-name">YouTube / X / Bot / View</span>
+                <span class="cat-chip-tag">Screenshot Proof</span>
+              </button>
+            </div>
+
+            <div id="promoteCategoryNotice" class="info-alert-box"></div>
+
+            <div class="form-group">
+              <label>Task Title</label>
+              <input type="text" id="promTitle" class="form-control" maxlength="48" placeholder="e.g., Join Official TON News Channel" required />
+            </div>
+
+            <div class="form-group">
+              <label id="promUrlLabel">Target Channel Link or @Username</label>
+              <input type="text" id="promUrl" class="form-control" maxlength="220" placeholder="https://t.me/yourchannel or @yourchannel" required />
+            </div>
+
+            <div class="form-group">
+              <label>Short Instructions for Users</label>
+              <input type="text" id="promDesc" class="form-control" maxlength="90" placeholder="e.g., Join channel & stay subscribed" required />
+            </div>
+
+            <div class="form-group" id="promSecretCodeGroup" style="display:none;">
+              <label>Secret Word / Code Inside Your Post</label>
+              <input type="text" id="promSecretCode" class="form-control" maxlength="24" placeholder="e.g., TON778" />
+            </div>
+
+            <div class="form-group" id="promProofInstrGroup" style="display:none;">
+              <label>Required Proof Instructions</label>
+              <input type="text" id="promProofInstr" class="form-control" maxlength="120" placeholder="e.g., Upload screenshot showing you subscribed or viewed post" />
+            </div>
+
+            <div class="form-group" id="promWaitGroup" style="display:none;">
+              <label>Required Stay Time (Seconds)</label>
+              <select id="promWaitSeconds" class="form-control">
+                <option value="5">5 Seconds</option>
+                <option value="10">10 Seconds</option>
+                <option value="15" selected>15 Seconds</option>
+                <option value="30">30 Seconds</option>
+              </select>
+            </div>
+
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label>User Reward</label>
+                <select id="promRewardSpins" class="form-control" onchange="updatePromoteCostPreview()">
+                  <option value="1">+1 Spin</option>
+                  <option value="2">+2 Spins</option>
+                  <option value="3">+3 Spins</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label>Total Completions</label>
+                <input type="number" id="promMaxClicks" class="form-control" value="50" min="10" max="5000" oninput="updatePromoteCostPreview()" required />
+              </div>
+            </div>
+
+            <div style="font-size:11.5px; color:var(--text-muted); margin-bottom:6px; font-weight:700;">2. Choose Payment Wallet</div>
+            <div class="wallet-choice-grid">
+              <button type="button" id="payWithAdBalBtn" class="wallet-choice-card active" onclick="selectPayWallet('adBalance')">
+                <div class="wallet-choice-lbl">Ad Deposit Balance</div>
+                <div class="wallet-choice-val" id="promAdBalVal">0.0000 TON</div>
+              </button>
+              <button type="button" id="payWithTonBalBtn" class="wallet-choice-card" onclick="selectPayWallet('tonBalance')">
+                <div class="wallet-choice-lbl">Earned TON Balance</div>
+                <div class="wallet-choice-val" id="promTonBalVal">0.0000 TON</div>
+              </button>
+            </div>
+
+            <div class="cost-summary-box" id="promCostBox"></div>
+
+            <div id="promLowBalanceAction" style="display:none; margin-bottom:10px;">
+              <button type="button" id="promQuickDepositBtn" class="btn btn-warning" onclick="goToDepositWithNeeded()">
+                Low Balance — Deposit TON Now
+              </button>
+            </div>
+
+            <button type="submit" id="promSubmitBtn" class="btn btn-primary">Launch Campaign Now</button>
+          </form>
+        </div>
+
+        <!-- SUB-TAB 2: DEPOSIT TON -->
+        <div id="promoteSubDeposit" style="display:none;">
+          <div class="wallet-choice-grid">
+            <div class="wallet-choice-card">
+              <div class="wallet-choice-lbl">Ad Deposit Balance</div>
+              <div class="wallet-choice-val" id="depAdBalVal">0.0000 TON</div>
+            </div>
+            <div class="wallet-choice-card">
+              <div class="wallet-choice-lbl">Earned TON Balance</div>
+              <div class="wallet-choice-val" id="depTonBalVal">0.0000 TON</div>
+            </div>
+          </div>
+
+          <div class="card" style="padding:13px; margin-bottom:12px;">
+            <div class="section-title" style="margin-bottom:8px;">
+              <span>Instant Deposit via TON Connect</span>
+              <span class="wallet-badge" id="depWalletStatusBadge">Wallet</span>
+            </div>
+            <div class="form-group" style="margin-bottom:8px;">
+              <label>Deposit Amount (TON)</label>
+              <input type="number" id="depositTonAmount" class="form-control" step="0.01" min="0.05" value="0.25" />
+              <div class="preset-chips">
+                <button type="button" class="preset-chip" onclick="setDepositAmount(0.1)">0.10 TON</button>
+                <button type="button" class="preset-chip" onclick="setDepositAmount(0.25)">0.25 TON</button>
+                <button type="button" class="preset-chip" onclick="setDepositAmount(0.5)">0.50 TON</button>
+                <button type="button" class="preset-chip" onclick="setDepositAmount(1)">1.00 TON</button>
+              </div>
+            </div>
+            <button type="button" id="btnTonConnectDeposit" class="btn btn-primary" onclick="depositViaTonConnect()">
+              Pay & Deposit via TON Connect
+            </button>
+          </div>
+
+          <div class="card" style="padding:13px; margin-bottom:0;">
+            <div class="section-title" style="margin-bottom:6px;">
+              <span>Manual TON Transfer Verification</span>
+            </div>
+            <p style="font-size:11.5px; color:var(--text-muted); line-height:1.45; margin-bottom:8px;">
+              Or send TON directly to the Treasury address below with comment <strong style="color:#fde047;" id="depMemoCode">DEP-0</strong>, then paste your transaction hash to verify:
+            </p>
+            <div class="wallet-status-box" style="margin-bottom:10px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                <span style="font-size:10.5px; color:var(--text-muted);">Treasury TON Address:</span>
+                <button type="button" class="copy-mini-btn" onclick="copyTreasuryAddress()">Copy</button>
+              </div>
+              <div id="depTreasuryDisplay" style="font-size:11.5px; font-weight:700; color:#7dd3fc; word-break:break-all;">Loading...</div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="manualDepositTxHash" class="form-control" placeholder="Paste TON TX Hash or Tonviewer link" />
+              <button type="button" id="btnVerifyManualDeposit" class="btn btn-accent btn-sm" onclick="verifyManualDeposit()">Verify</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 3: MY CAMPAIGNS -->
+        <div id="promoteSubMine" style="display:none;">
+          <div id="myCampaignsList"></div>
+        </div>
+      </div>
+    `;
+    hub.addEventListener("click", (e) => { if (e.target === hub) closePromoteHub(); });
+    document.body.appendChild(hub);
+  }
+
+  // 2. Submit Screenshot / Text Proof Modal
+  if (!document.getElementById("proofSubmitOverlay")) {
+    const pm = document.createElement("div");
+    pm.id = "proofSubmitOverlay";
+    pm.className = "sheet-overlay";
+    pm.innerHTML = `
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <div class="sheet-title">Submit Task Proof</div>
+          <button type="button" class="sheet-close-btn" onclick="closeProofSubmitModal()">✕</button>
+        </div>
+        <div id="proofTaskSummary" class="info-alert-box"></div>
+        <button type="button" id="proofOpenUrlBtn" class="btn btn-outline" style="margin-bottom:12px;">
+          1. Open Link & Complete Task ${getUiIcon("external", 14)}
+        </button>
+        <form onsubmit="submitTaskProofForm(event)">
+          <div class="form-group">
+            <label>2. Upload Screenshot Proof (Required)</label>
+            <label class="proof-upload-box" for="proofScreenshotInput">
+              <div id="proofUploadLabel" style="font-size:12.5px; font-weight:700; color:#7dd3fc;">
+                Tap to select Screenshot Image
+              </div>
+              <div style="font-size:11px; color:var(--text-muted); margin-top:3px;">Auto-compressed for fast upload</div>
+              <img id="proofPreviewImg" class="proof-preview-img" style="display:none;" alt="Proof preview" />
+            </label>
+            <input type="file" id="proofScreenshotInput" accept="image/*" style="display:none;" onchange="handleProofFileSelect(this)" />
+          </div>
+          <div class="form-group">
+            <label>3. Your Username / Proof Note</label>
+            <input type="text" id="proofNoteInput" class="form-control" maxlength="120" placeholder="e.g., Done from @username" required />
+          </div>
+          <button type="submit" id="btnSubmitProofForm" class="btn btn-accent">Submit Proof for Review</button>
+        </form>
+      </div>
+    `;
+    pm.addEventListener("click", (e) => { if (e.target === pm) closeProofSubmitModal(); });
+    document.body.appendChild(pm);
+  }
+
+  // 3. Secret Code (Channel Post View) Verification Modal
+  if (!document.getElementById("codeVerifyOverlay")) {
+    const cm = document.createElement("div");
+    cm.id = "codeVerifyOverlay";
+    cm.className = "sheet-overlay";
+    cm.innerHTML = `
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <div class="sheet-title">Verify Channel Post View</div>
+          <button type="button" class="sheet-close-btn" onclick="closeCodeVerifyModal()">✕</button>
+        </div>
+        <div id="codeTaskSummary" class="info-alert-box"></div>
+        <button type="button" id="codeOpenUrlBtn" class="btn btn-outline" style="margin-bottom:12px;">
+          1. Open Channel Post & Find Code ${getUiIcon("external", 14)}
+        </button>
+        <form onsubmit="submitSecretCodeForm(event)">
+          <div class="form-group">
+            <label>2. Enter Secret Code from the Post</label>
+            <input type="text" id="secretCodeInput" class="form-control" maxlength="32" autocomplete="off" placeholder="Enter code here..." required />
+          </div>
+          <button type="submit" id="btnVerifySecretCode" class="btn btn-primary">Verify Code & Claim Spins</button>
+        </form>
+      </div>
+    `;
+    cm.addEventListener("click", (e) => { if (e.target === cm) closeCodeVerifyModal(); });
+    document.body.appendChild(cm);
+  }
+
+  // 4. Advertiser Proof Review Dashboard Modal
+  if (!document.getElementById("proofReviewerOverlay")) {
+    const rv = document.createElement("div");
+    rv.id = "proofReviewerOverlay";
+    rv.className = "sheet-overlay";
+    rv.innerHTML = `
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <div class="sheet-title">Review User Proofs</div>
+          <button type="button" class="sheet-close-btn" onclick="closeCampaignProofReviewer()">✕</button>
+        </div>
+        <div id="reviewerCampaignSummary" class="info-alert-box"></div>
+        <div id="reviewerProofsList"></div>
+      </div>
+    `;
+    rv.addEventListener("click", (e) => { if (e.target === rv) closeCampaignProofReviewer(); });
+    document.body.appendChild(rv);
+  }
 }
 
 function showWinModal(title, prize, desc, iconHtml = getTonSvgIcon(34), withConfetti = true) {
@@ -1049,13 +1286,8 @@ function isBotStartGateRequired() {
   const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
   if (!botUsername) return false;
 
-  // Explicit false from backend means user hasn't pressed /start in bot yet
   if (userData.botStarted === false) return true;
-
-  // Arrived via referral link and hasn't verified bot /start yet
   if (PENDING_REF_CODE && userData.botStarted !== true) return true;
-
-  // New user (0 spins played & 0 referrals) when requireBotStart is enabled
   if (CONFIG.requireBotStart && userData.botStarted !== true && Number(userData.totalSpins || 0) === 0 && !userData.lastDailyClaim) {
     return true;
   }
@@ -1122,13 +1354,11 @@ async function verifyBotStartStatus() {
   }
 
   try {
-    // 1. Check via Core Worker API (/api/verify-start)
     let verified = false;
     try {
       const res = await callApi("/api/verify-start", { startParam: PENDING_REF_CODE });
       if (res && res.botStarted) verified = true;
     } catch (apiErr) {
-      // Fallback: check Firebase user node directly if /api/verify-start isn't added yet
       if (userRef) {
         const snap = await userRef.child("botStarted").once("value");
         if (snap.val() === true) verified = true;
@@ -1162,6 +1392,11 @@ async function verifyBotStartStatus() {
 // 10. SPA + MPA Hybrid Tab Navigation
 // =========================================================
 function switchTab(tabId) {
+  if (tabId === "promote") {
+    openPromoteHub("create");
+    return true;
+  }
+
   const targetSection = document.getElementById(`view-${tabId}`);
   if (!targetSection) return false;
 
@@ -1198,7 +1433,19 @@ function showToast(msg) {
   toast.innerText = msg;
   toast.classList.add("show");
   clearTimeout(toast._hideTimer);
-  toast._hideTimer = setTimeout(() => toast.classList.remove("show"), 2600);
+  toast._hideTimer = setTimeout(() => toast.classList.remove("show"), 2800);
+}
+
+function askConfirm(message) {
+  return new Promise((resolve) => {
+    if (tg && typeof tg.showConfirm === "function") {
+      try {
+        tg.showConfirm(message, (ok) => resolve(Boolean(ok)));
+        return;
+      } catch (e) {}
+    }
+    resolve(window.confirm(message));
+  });
 }
 
 function escapeHtml(str) {
@@ -1254,10 +1501,10 @@ function getDynamicTaskIconMeta(iconKey, taskUrl = "", taskType = "") {
       svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/><line x1="8" y1="16" x2="8" y2="16"/><line x1="16" y1="16" x2="16" y2="16"/></svg>`
     };
   }
-  if (key === "telegram" || key === "tg" || key === "channel" || type === "channel" || urlLower.includes("t.me/")) {
+  if (key === "telegram" || key === "tg" || key === "channel" || type === "channel" || type === "tg_join" || urlLower.includes("t.me/")) {
     return {
       cls: "bg-tg",
-      tag: "Telegram Channel",
+      tag: type === "tg_view_code" ? "TG Post View" : "Telegram",
       svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>`
     };
   }
@@ -1291,7 +1538,7 @@ function getDynamicTaskIconMeta(iconKey, taskUrl = "", taskType = "") {
   }
   return {
     cls: "bg-web",
-    tag: "Sponsor",
+    tag: "Website",
     svg: `<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14A8.26 8.26 0 0 1 4 12c0-.69.09-1.36.26-2h3.38a16.5 16.5 0 0 0 0 4zm.81 2h2.95a15.65 15.65 0 0 0 1.38 3.56A8.03 8.03 0 0 1 5.07 16zm2.95-8H5.07a8.03 8.03 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.02 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.4 14.4 0 0 1 0-4h4.68a14.4 14.4 0 0 1 0 4zm.26 5.56A15.65 15.65 0 0 0 15.98 16h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14a16.5 16.5 0 0 0 0-4h3.38c.17.64.26 1.31.26 2s-.09 1.36-.26 2z"/></svg>`
   };
 }
@@ -1338,7 +1585,12 @@ function normalizeTaskList(raw, sourcePrefix = "task") {
       ...t,
       id: String(t.id || keyId),
       url: finalUrl,
-      reward: Number(t.reward ?? t.rewardSpins ?? 1)
+      reward: Number(t.reward ?? t.rewardSpins ?? 1),
+      verifyMode: t.verifyMode || (t.type === "tg_join" ? "realtime_join" : (t.type === "tg_view_code" ? "secret_code" : (t.requiresProof ? "screenshot_proof" : "timer"))),
+      maxCompletions: Number(t.maxCompletions || 0),
+      completedCount: Number(t.completedCount || 0),
+      pendingCount: Number(t.pendingCount || 0),
+      status: t.status || (t.active === false ? "paused" : "active")
     });
   };
 
@@ -1356,8 +1608,21 @@ function rebuildMergedTasks() {
   firebaseRootTasks.forEach(t => map.set(t.id, t));
 
   cachedMergedTasks = Array.from(map.values())
-    .filter(t => t && t.active !== false)
+    .filter(t => {
+      if (!t || t.active === false || t.status === "paused" || t.status === "cancelled" || t.status === "completed") return false;
+      if (t.maxCompletions > 0 && t.completedCount >= t.maxCompletions) return false;
+      return true;
+    })
     .sort((a, b) => Number(a.order ?? 999) - Number(b.order ?? 999));
+}
+
+function getAllUserOwnedTasks() {
+  const map = new Map();
+  normalizeTaskList(CONFIG.customTasks, "cfg").forEach(t => map.set(t.id, t));
+  firebaseRootTasks.forEach(t => map.set(t.id, t));
+  return Array.from(map.values())
+    .filter(t => String(t.ownerId || "") === String(USER_ID || ""))
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 }
 
 function applyFirebaseConfig(remote) {
@@ -1368,6 +1633,14 @@ function applyFirebaseConfig(remote) {
     ...remote,
     noticeText: sanitizeEnglishText(remote.noticeText, DEFAULT_CONFIG.noticeText),
     maintenanceMessage: sanitizeEnglishText(remote.maintenanceMessage, DEFAULT_CONFIG.maintenanceMessage),
+    promotePricing: {
+      ...DEFAULT_PROMOTE_PRICING,
+      ...(remote.promotePricing || {}),
+      costPerClickByReward: {
+        ...DEFAULT_PROMOTE_PRICING.costPerClickByReward,
+        ...(remote.promotePricing?.costPerClickByReward || {})
+      }
+    },
     rewardSpins: {
       ...DEFAULT_CONFIG.rewardSpins,
       ...(remote.rewardSpins || {})
@@ -1441,6 +1714,7 @@ function initDynamicTasksListener() {
     saveUiCache();
     if (!CONFIG.maintenanceMode && !isSpinning) {
       renderHomePage();
+      renderPromoteHubDynamicData();
     }
   }, (err) => {
     console.warn("Dynamic tasks listener:", err?.message || err);
@@ -1466,6 +1740,7 @@ function subscribeUserLiveUpdates() {
       ...val,
       spins: Number(val.spins || 0),
       tonBalance: roundTon(val.tonBalance || 0),
+      adBalance: roundTon(val.adBalance || 0),
       totalTonEarned: roundTon(val.totalTonEarned || 0),
       totalSpins: Number(val.totalSpins || 0),
       referCount: Number(val.referCount || 0),
@@ -1477,6 +1752,7 @@ function subscribeUserLiveUpdates() {
         adsterra: Number(val.dailyCounts?.adsterra || 0)
       },
       completedSocial: val.completedSocial || {},
+      submittedProofs: val.submittedProofs || {},
       spinHistory: val.spinHistory || {},
       withdrawHistory: val.withdrawHistory || {},
       referrals: val.referrals || {}
@@ -1605,9 +1881,61 @@ function renderBannerSlot() {
   slot.appendChild(s);
 }
 
+function renderPromoteCtaBanner() {
+  const homeRoot = document.getElementById("view-home") || document.querySelector("main.container");
+  if (!homeRoot) return;
+
+  let cta = document.getElementById("promoteCtaBanner");
+  if (!cta) {
+    cta = document.createElement("div");
+    cta.id = "promoteCtaBanner";
+    cta.className = "promote-cta-card";
+    const dynList = document.getElementById("dynamicTasksList");
+    if (dynList) homeRoot.insertBefore(cta, dynList);
+    else homeRoot.appendChild(cta);
+  }
+
+  const myOwnedCount = getAllUserOwnedTasks().filter(t => t.status === "active").length;
+  cta.innerHTML = `
+    <div class="promote-cta-left">
+      <div class="promote-cta-icon">${getUiIcon("megaphone", 20)}</div>
+      <div style="min-width:0;">
+        <div class="promote-cta-title">Promote Your Channel or Website</div>
+        <div class="promote-cta-sub">
+          Use your balance or deposit TON • ${myOwnedCount > 0 ? `${myOwnedCount} Active Campaign` : "Real-time & Proof Verified"}
+        </div>
+      </div>
+    </div>
+    <button type="button" class="btn btn-primary btn-sm" onclick="openPromoteHub('create')">
+      Promote
+    </button>
+  `;
+}
+
+function getVerifyBadgeHtml(task, proofRecord) {
+  if (proofRecord?.status === "pending") {
+    return `<span class="verify-badge vb-pending">Pending Review</span>`;
+  }
+  if (proofRecord?.status === "rejected") {
+    return `<span class="verify-badge vb-rejected">Rejected • Retry</span>`;
+  }
+  if (task.verifyMode === "realtime_join") {
+    return `<span class="verify-badge vb-auto">Real-Time Join</span>`;
+  }
+  if (task.verifyMode === "secret_code") {
+    return `<span class="verify-badge vb-auto">Code Verify</span>`;
+  }
+  if (task.verifyMode === "screenshot_proof") {
+    return `<span class="verify-badge vb-proof">Proof Required</span>`;
+  }
+  return `<span class="verify-badge vb-auto">${Math.max(3, Number(task.waitSeconds || 5))}s Timer</span>`;
+}
+
 function renderDynamicTasksUI() {
   const homeRoot = document.getElementById("view-home") || document.querySelector("main.container");
   if (!homeRoot) return;
+
+  renderPromoteCtaBanner();
 
   let listEl = document.getElementById("dynamicTasksList");
   if (!listEl) {
@@ -1626,11 +1954,47 @@ function renderDynamicTasksUI() {
   const tasksHtml = cachedMergedTasks.map((task) => {
     const taskId = String(task.id);
     const isCompleted = Boolean(userData.completedSocial[taskId]);
+    const proofRec = userData.submittedProofs?.[taskId] || null;
+    const isPendingProof = !isCompleted && proofRec?.status === "pending";
+    const isRejectedProof = !isCompleted && proofRec?.status === "rejected";
     const isRunning = Boolean(runningDynamicTasks[taskId]);
+    const isJoinOpened = Boolean(openedJoinTasks[taskId]);
     const reward = Number(task.reward || 1);
     const iconMeta = getDynamicTaskIconMeta(task.icon, task.url, task.type);
-    const defaultBtn = iconMeta.tag === "Telegram Bot" ? "Open Bot" : (iconMeta.tag === "Telegram Channel" ? "Join" : "Start");
-    const btnLabel = isCompleted ? "Done" : (isRunning ? "Wait..." : (task.buttonText || defaultBtn));
+
+    let btnClass = "btn-accent";
+    let btnLabel = task.buttonText || "Start";
+
+    if (isCompleted) {
+      btnClass = "btn-outline";
+      btnLabel = "Done";
+    } else if (isPendingProof) {
+      btnClass = "btn-outline";
+      btnLabel = "Pending";
+    } else if (isRunning) {
+      btnClass = "btn-outline";
+      btnLabel = "Checking...";
+    } else if (isRejectedProof) {
+      btnClass = "btn-warning";
+      btnLabel = "Resubmit";
+    } else if (task.verifyMode === "realtime_join") {
+      btnClass = isJoinOpened ? "btn-primary" : "btn-accent";
+      btnLabel = isJoinOpened ? "Verify Join" : "Join";
+    } else if (task.verifyMode === "secret_code") {
+      btnClass = "btn-primary";
+      btnLabel = "View & Code";
+    } else if (task.verifyMode === "screenshot_proof") {
+      btnClass = "btn-warning";
+      btnLabel = "Submit Proof";
+    }
+
+    const slotsText = task.maxCompletions > 0
+      ? ` • ${Math.max(0, task.maxCompletions - task.completedCount)}/${task.maxCompletions} left`
+      : "";
+
+    const rejectNote = isRejectedProof && proofRec?.reason
+      ? `<div style="font-size:10.5px; color:#f87171; margin-top:3px;">Reason: ${escapeHtml(proofRec.reason)}</div>`
+      : "";
 
     return `
       <div class="task-item" data-task-id="${escapeHtml(taskId)}">
@@ -1638,15 +2002,19 @@ function renderDynamicTasksUI() {
           <div class="task-icon ${iconMeta.cls}">${iconMeta.svg}</div>
           <div>
             <div class="task-title">${escapeHtml(task.title)}</div>
-            <div class="task-desc">${escapeHtml(task.description || `${iconMeta.tag} • Earn instant spins`)}</div>
-            <span class="task-badge">${escapeHtml(iconMeta.tag)} • +${reward} Spin${reward !== 1 ? "s" : ""}</span>
+            <div class="task-desc">${escapeHtml(task.description || `${iconMeta.tag} • Earn instant spins`)}${escapeHtml(slotsText)}</div>
+            <div>
+              <span class="task-badge">+${reward} Spin${reward !== 1 ? "s" : ""}</span>
+              ${getVerifyBadgeHtml(task, proofRec)}
+            </div>
+            ${rejectNote}
           </div>
         </div>
         <button
           id="dynTaskBtn_${escapeHtml(taskId)}"
-          class="btn ${isCompleted ? "btn-outline" : "btn-accent"} btn-sm"
-          style="min-width:78px;"
-          ${isCompleted || isRunning ? "disabled" : ""}
+          class="btn ${btnClass} btn-sm"
+          style="min-width:86px;"
+          ${isCompleted || isPendingProof || isRunning ? "disabled" : ""}
           onclick="completeDynamicTask('${escapeHtml(taskId)}')"
         >${escapeHtml(btnLabel)}</button>
       </div>
@@ -1919,7 +2287,6 @@ function renderReferPage() {
 
   const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
   if (botUsername && USER_ID) {
-    // Must open Bot with ?start=ref_ID so referred users press Start first before playing
     referLinkBox.innerText = `https://t.me/${botUsername}?start=ref_${USER_ID}`;
   } else {
     referLinkBox.innerText = "Referral link unavailable. Bot username not set.";
@@ -2106,13 +2473,892 @@ function renderAll() {
   renderSpinPage();
   renderReferPage();
   renderWithdrawPage();
+  renderPromoteHubDynamicData();
   if (document.getElementById("leaderboardList")) {
     renderLeaderboardUI();
   }
 }
 
 // =========================================================
-// 15. Verified Payouts & Payment Leaderboard Aggregation
+// 15. Self-Serve Promote, TON Deposit & Proof System
+// =========================================================
+function openPromoteHub(initialTab = "create", prefillTon = 0) {
+  haptic("medium");
+  injectDynamicStylesAndOverlays();
+  initTonConnect();
+
+  const hub = document.getElementById("promoteHubOverlay");
+  if (!hub) return;
+
+  hub.classList.add("show");
+  switchPromoteSubTab(initialTab);
+  selectPromoteCategory(selectedPromoteCategory);
+
+  if (prefillTon > 0) {
+    const depInput = document.getElementById("depositTonAmount");
+    if (depInput) depInput.value = Number(prefillTon).toFixed(4);
+  }
+  renderPromoteHubDynamicData();
+}
+
+function closePromoteHub() {
+  haptic("light");
+  const hub = document.getElementById("promoteHubOverlay");
+  if (hub) hub.classList.remove("show");
+}
+
+function switchPromoteSubTab(subTab) {
+  activePromoteSubTab = subTab;
+  document.getElementById("promTabCreate")?.classList.toggle("active", subTab === "create");
+  document.getElementById("promTabDeposit")?.classList.toggle("active", subTab === "deposit");
+  document.getElementById("promTabMine")?.classList.toggle("active", subTab === "mine");
+
+  const cEl = document.getElementById("promoteSubCreate");
+  const dEl = document.getElementById("promoteSubDeposit");
+  const mEl = document.getElementById("promoteSubMine");
+  if (cEl) cEl.style.display = subTab === "create" ? "block" : "none";
+  if (dEl) dEl.style.display = subTab === "deposit" ? "block" : "none";
+  if (mEl) mEl.style.display = subTab === "mine" ? "block" : "none";
+
+  renderPromoteHubDynamicData();
+}
+
+function selectPromoteCategory(cat) {
+  selectedPromoteCategory = cat;
+  document.querySelectorAll(".cat-chip").forEach(btn => {
+    btn.classList.toggle("active", btn.getAttribute("data-cat") === cat);
+  });
+
+  const noticeEl = document.getElementById("promoteCategoryNotice");
+  const urlLabel = document.getElementById("promUrlLabel");
+  const urlInput = document.getElementById("promUrl");
+  const secretGrp = document.getElementById("promSecretCodeGroup");
+  const proofGrp = document.getElementById("promProofInstrGroup");
+  const waitGrp = document.getElementById("promWaitGroup");
+
+  const botUsername = (CONFIG.botUsername || "YourBot").replace(/^@/, "").trim();
+
+  if (secretGrp) secretGrp.style.display = cat === "tg_view_code" ? "block" : "none";
+  if (proofGrp) proofGrp.style.display = cat === "proof_custom" ? "block" : "none";
+  if (waitGrp) waitGrp.style.display = cat === "website" ? "block" : "none";
+
+  if (cat === "tg_join") {
+    if (urlLabel) urlLabel.innerText = "Public Channel/Group Link or @Username";
+    if (urlInput) urlInput.placeholder = "https://t.me/yourchannel or @yourchannel";
+    if (noticeEl) {
+      noticeEl.innerHTML = `<strong>Real-Time Join Check:</strong> Add <strong>@${escapeHtml(botUsername)}</strong> as an <strong>Admin</strong> in your Telegram channel/group first. Users are verified instantly via Telegram API before receiving rewards.`;
+    }
+  } else if (cat === "tg_view_code") {
+    if (urlLabel) urlLabel.innerText = "Telegram Post Link (https://t.me/channel/123)";
+    if (urlInput) urlInput.placeholder = "https://t.me/yourchannel/45";
+    if (noticeEl) {
+      noticeEl.innerHTML = `<strong>Post View + Secret Code:</strong> Put a secret word/code inside your Telegram post. Users must open your post, read it, and enter the code to claim.`;
+    }
+  } else if (cat === "website") {
+    if (urlLabel) urlLabel.innerText = "Website / Direct URL";
+    if (urlInput) urlInput.placeholder = "https://yourwebsite.com";
+    if (noticeEl) {
+      noticeEl.innerHTML = `<strong>Timer Website Visit:</strong> Users must visit your link and stay for the selected duration (5s–30s) before claiming.`;
+    }
+  } else {
+    if (urlLabel) urlLabel.innerText = "Target URL (YouTube, X, Bot, Channel Post, Site)";
+    if (urlInput) urlInput.placeholder = "https://youtube.com/... or https://t.me/...";
+    if (noticeEl) {
+      noticeEl.innerHTML = `<strong>Screenshot Proof System:</strong> Users submit a screenshot + note. You review and Approve/Reject from "My Campaigns". Unused or rejected slots return to queue!`;
+    }
+  }
+
+  updatePromoteCostPreview();
+}
+
+function selectPayWallet(walletKey) {
+  selectedPayWallet = walletKey;
+  document.getElementById("payWithAdBalBtn")?.classList.toggle("active", walletKey === "adBalance");
+  document.getElementById("payWithTonBalBtn")?.classList.toggle("active", walletKey === "tonBalance");
+  updatePromoteCostPreview();
+}
+
+function calculatePromoteCampaignCost() {
+  const pricing = CONFIG.promotePricing || DEFAULT_PROMOTE_PRICING;
+  const rewardSpins = Math.max(1, Math.min(3, Number(document.getElementById("promRewardSpins")?.value || 1)));
+  const maxClicks = Math.max(1, Number(document.getElementById("promMaxClicks")?.value || 50));
+
+  const perRewardMap = pricing.costPerClickByReward || DEFAULT_PROMOTE_PRICING.costPerClickByReward;
+  let costPerClick = Number(perRewardMap[String(rewardSpins)] || (0.002 * rewardSpins));
+
+  if (selectedPromoteCategory === "tg_join") {
+    costPerClick = costPerClick * Number(pricing.joinMultiplier || 1.5);
+  }
+
+  costPerClick = roundTon(costPerClick);
+  const totalCost = roundTon(costPerClick * maxClicks);
+  return { costPerClick, totalCost, rewardSpins, maxClicks };
+}
+
+function updatePromoteCostPreview() {
+  const costBox = document.getElementById("promCostBox");
+  if (!costBox) return;
+
+  const { costPerClick, totalCost, maxClicks } = calculatePromoteCampaignCost();
+  const available = selectedPayWallet === "adBalance"
+    ? roundTon(userData.adBalance)
+    : roundTon(userData.tonBalance);
+  const shortage = roundTon(Math.max(0, totalCost - available));
+
+  const usdStr = tonUsdPrice > 0 ? ` (${formatUsdEquivalent(totalCost)})` : "";
+
+  costBox.innerHTML = `
+    <div class="cost-row"><span>Cost per Verified Task:</span><span>${costPerClick.toFixed(4)} TON</span></div>
+    <div class="cost-row"><span>Total Completions:</span><span>${maxClicks} Users</span></div>
+    <div class="cost-row"><span>Selected Wallet Balance:</span><span style="color:#7dd3fc;">${available.toFixed(4)} TON</span></div>
+    <div class="cost-row"><span>Total Campaign Cost:</span><span style="color:#34d399;">${totalCost.toFixed(4)} TON${escapeHtml(usdStr)}</span></div>
+  `;
+
+  const lowBalWrap = document.getElementById("promLowBalanceAction");
+  const quickDepBtn = document.getElementById("promQuickDepositBtn");
+  const submitBtn = document.getElementById("promSubmitBtn");
+
+  if (shortage > 0) {
+    if (lowBalWrap) lowBalWrap.style.display = "block";
+    if (quickDepBtn) {
+      const minDep = Math.max(Number(CONFIG.promotePricing?.minDepositTon || 0.05), shortage);
+      quickDepBtn.innerText = `Need ${shortage.toFixed(4)} More TON — Deposit Now`;
+      quickDepBtn.dataset.needed = minDep.toFixed(4);
+    }
+    if (submitBtn) submitBtn.disabled = true;
+  } else {
+    if (lowBalWrap) lowBalWrap.style.display = "none";
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+function goToDepositWithNeeded() {
+  const btn = document.getElementById("promQuickDepositBtn");
+  const needed = Number(btn?.dataset.needed || 0.1);
+  switchPromoteSubTab("deposit");
+  setDepositAmount(needed);
+}
+
+function setDepositAmount(val) {
+  haptic("light");
+  const inp = document.getElementById("depositTonAmount");
+  if (inp) inp.value = Number(val).toFixed(2);
+}
+
+function copyTreasuryAddress() {
+  haptic("light");
+  const addr = (CONFIG.treasuryTonAddress || "").trim();
+  if (!addr) return showToast("Treasury wallet is not configured yet.");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(addr).then(() => showToast("Treasury address copied."));
+  } else {
+    fallbackCopy(addr);
+  }
+}
+
+function renderPromoteHubDynamicData() {
+  const adBal = roundTon(userData.adBalance).toFixed(4);
+  const tonBal = roundTon(userData.tonBalance).toFixed(4);
+
+  ["promAdBalVal", "depAdBalVal"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = `${adBal} TON`;
+  });
+  ["promTonBalVal", "depTonBalVal"].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = `${tonBal} TON`;
+  });
+
+  const memoEl = document.getElementById("depMemoCode");
+  if (memoEl) memoEl.innerText = `DEP-${USER_ID || "0"}`;
+
+  const treasEl = document.getElementById("depTreasuryDisplay");
+  if (treasEl) {
+    treasEl.innerText = (CONFIG.treasuryTonAddress || "").trim() || "Not configured in Firebase config/treasuryTonAddress";
+  }
+
+  const depWalletBadge = document.getElementById("depWalletStatusBadge");
+  if (depWalletBadge) {
+    const connected = Boolean(tonConnectUI && tonConnectUI.wallet);
+    depWalletBadge.classList.toggle("connected", connected);
+    depWalletBadge.innerText = connected ? "Connected" : "Connect Wallet";
+  }
+
+  updatePromoteCostPreview();
+  renderMyCampaignsList();
+}
+
+function renderMyCampaignsList() {
+  const listEl = document.getElementById("myCampaignsList");
+  if (!listEl) return;
+
+  const myTasks = getAllUserOwnedTasks();
+  if (myTasks.length === 0) {
+    listEl.innerHTML = `
+      <div class="card" style="text-align:center; padding:22px 14px;">
+        <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:12px;">
+          You haven't created any promotion campaigns yet.
+        </p>
+        <button type="button" class="btn btn-primary btn-sm" onclick="switchPromoteSubTab('create')">
+          Create Your First Campaign
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = myTasks.map(t => {
+    const maxC = Math.max(1, Number(t.maxCompletions || 1));
+    const doneC = Number(t.completedCount || 0);
+    const pendC = Number(t.pendingCount || 0);
+    const pct = Math.min(100, Math.round((doneC / maxC) * 100));
+    const statusLower = String(t.status || "active").toLowerCase();
+    const statusCls = statusLower === "active" ? "status-paid" : (statusLower === "paused" ? "status-pending" : "status-rejected");
+    const isCancelledOrDone = statusLower === "cancelled" || statusLower === "completed";
+
+    return `
+      <div class="campaign-card">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+          <div style="min-width:0;">
+            <div style="font-size:13.5px; font-weight:800; color:#f8fafc;">${escapeHtml(t.title)}</div>
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px; word-break:break-all;">${escapeHtml(t.url)}</div>
+          </div>
+          <span class="${statusCls}" style="text-transform:capitalize; flex-shrink:0;">${escapeHtml(statusLower)}</span>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; font-size:11.5px; margin-top:10px; color:#cbd5e1;">
+          <span>Progress: <strong>${doneC}/${maxC}</strong> (${pct}%)</span>
+          ${pendC > 0 ? `<span style="color:#fbbf24; font-weight:700;">${pendC} Pending Proof${pendC > 1 ? "s" : ""}</span>` : ""}
+        </div>
+        <div class="progress-wrap" style="margin:6px 0 8px;">
+          <div class="progress-bar" style="width:${pct}%;"></div>
+        </div>
+
+        <div class="campaign-actions">
+          ${t.verifyMode === "screenshot_proof" || pendC > 0 ? `
+            <button type="button" class="btn btn-primary btn-sm" onclick="openCampaignProofReviewer('${escapeHtml(t.id)}')">
+              Review Proofs ${pendC > 0 ? `(${pendC})` : ""}
+            </button>
+          ` : ""}
+          ${!isCancelledOrDone ? `
+            <button type="button" class="btn btn-outline btn-sm" onclick="manageMyCampaign('${escapeHtml(t.id)}', '${statusLower === "paused" ? "resume" : "pause"}')">
+              ${statusLower === "paused" ? "Resume" : "Pause"}
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" style="color:#f87171; border-color:rgba(239,68,68,0.4);" onclick="manageMyCampaign('${escapeHtml(t.id)}', 'cancel')">
+              Cancel & Refund
+            </button>
+          ` : ""}
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function submitPromoteCampaign(e) {
+  e.preventDefault();
+  haptic("medium");
+  if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait, syncing...");
+
+  const title = document.getElementById("promTitle")?.value.trim();
+  const rawUrl = document.getElementById("promUrl")?.value.trim();
+  const url = normalizeTaskUrl(rawUrl);
+  const description = document.getElementById("promDesc")?.value.trim();
+  const secretCode = document.getElementById("promSecretCode")?.value.trim() || "";
+  const proofInstruction = document.getElementById("promProofInstr")?.value.trim() || "";
+  const waitSeconds = Number(document.getElementById("promWaitSeconds")?.value || 15);
+  const { totalCost, rewardSpins, maxClicks } = calculatePromoteCampaignCost();
+
+  const minClicks = Number(CONFIG.promotePricing?.minClicks || 10);
+  const maxAllowed = Number(CONFIG.promotePricing?.maxClicks || 5000);
+
+  if (!title || title.length < 3) return showToast("Please enter a valid task title.");
+  if (!url) return showToast("Please enter a valid link (https://... or @username).");
+  if (maxClicks < minClicks || maxClicks > maxAllowed) {
+    return showToast(`Completions must be between ${minClicks} and ${maxAllowed}.`);
+  }
+  if (selectedPromoteCategory === "tg_view_code" && !secretCode) {
+    return showToast("Please enter the Secret Code placed inside your post.");
+  }
+  if (selectedPromoteCategory === "proof_custom" && !proofInstruction) {
+    return showToast("Please specify what proof screenshot users must upload.");
+  }
+
+  let verifyMode = "timer";
+  let icon = "web";
+  if (selectedPromoteCategory === "tg_join") {
+    verifyMode = "realtime_join";
+    icon = "telegram";
+  } else if (selectedPromoteCategory === "tg_view_code") {
+    verifyMode = "secret_code";
+    icon = "telegram";
+  } else if (selectedPromoteCategory === "website") {
+    verifyMode = "timer";
+    icon = "web";
+  } else {
+    verifyMode = "screenshot_proof";
+    const uLow = url.toLowerCase();
+    if (uLow.includes("youtube.com") || uLow.includes("youtu.be")) icon = "youtube";
+    else if (uLow.includes("x.com") || uLow.includes("twitter.com")) icon = "twitter";
+    else if (uLow.includes("t.me/") && uLow.includes("bot")) icon = "bot";
+    else if (uLow.includes("t.me/")) icon = "telegram";
+    else icon = "star";
+  }
+
+  const submitBtn = document.getElementById("promSubmitBtn");
+  submitBtn.disabled = true;
+  submitBtn.innerText = "Creating Campaign...";
+
+  try {
+    await callApi("/api/promote/create", {
+      category: selectedPromoteCategory,
+      verifyMode,
+      icon,
+      title,
+      description,
+      url,
+      secretCode,
+      proofInstruction,
+      waitSeconds,
+      rewardSpins,
+      maxClicks,
+      payFrom: selectedPayWallet
+    }, { timeoutMs: 12000 });
+
+    playWinChime();
+    e.target.reset();
+    switchPromoteSubTab("mine");
+    showWinModal(
+      "Campaign Published!",
+      `${maxClicks} Completions`,
+      `Your promotion "${title}" is now live (${totalCost.toFixed(4)} TON).`,
+      getUiIcon("megaphone", 30)
+    );
+  } catch (err) {
+    showToast(err.message || "Could not create campaign.");
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.innerText = "Launch Campaign Now";
+  }
+}
+
+async function depositViaTonConnect() {
+  haptic("medium");
+  if (!isFirebaseLoaded) return showToast("Please wait...");
+
+  const treasury = (CONFIG.treasuryTonAddress || "").trim();
+  if (!isValidTonAddress(treasury)) {
+    return showToast("Treasury TON wallet is not configured by admin yet.");
+  }
+
+  const minDep = Number(CONFIG.promotePricing?.minDepositTon || 0.05);
+  const amount = roundTon(parseFloat(document.getElementById("depositTonAmount")?.value || "0"));
+  if (isNaN(amount) || amount < minDep) {
+    return showToast(`Minimum deposit is ${minDep.toFixed(2)} TON.`);
+  }
+
+  initTonConnect();
+  if (!tonConnectUI) {
+    return showToast("TON Connect SDK is loading, try again in a second.");
+  }
+
+  if (!tonConnectUI.wallet) {
+    try {
+      await tonConnectUI.openModal();
+      showToast("Connect your wallet, then tap Pay & Deposit again.");
+    } catch (e) {}
+    return;
+  }
+
+  const btn = document.getElementById("btnTonConnectDeposit");
+  btn.disabled = true;
+  btn.innerText = "Confirm in Wallet...";
+
+  try {
+    const nanoTon = String(Math.round(amount * 1e9));
+    const txResult = await tonConnectUI.sendTransaction({
+      validUntil: Math.floor(Date.now() / 1000) + 300,
+      messages: [
+        {
+          address: treasury,
+          amount: nanoTon
+        }
+      ]
+    });
+
+    btn.innerText = "Verifying on TON...";
+    showToast("Transaction sent! Verifying on TON blockchain...");
+
+    const res = await callApi("/api/deposit/verify", {
+      boc: txResult?.boc || "",
+      expectedTon: amount,
+      senderAddress: tonConnectUI.wallet?.account?.address || ""
+    }, { timeoutMs: 20000 });
+
+    playWinChime();
+    showWinModal(
+      "Deposit Credited!",
+      `+${Number(res.creditedTon || amount).toFixed(4)} TON`,
+      "Your Ad Deposit Balance has been credited. You can now launch campaigns!",
+      getTonSvgIcon(36)
+    );
+    switchPromoteSubTab("create");
+  } catch (err) {
+    showToast(err.message || "Deposit cancelled or pending confirmation.");
+  } finally {
+    btn.disabled = false;
+    btn.innerText = "Pay & Deposit via TON Connect";
+  }
+}
+
+async function verifyManualDeposit() {
+  haptic("medium");
+  const raw = document.getElementById("manualDepositTxHash")?.value.trim();
+  if (!raw || raw.length < 16) {
+    return showToast("Paste a valid TON transaction hash or Tonviewer URL.");
+  }
+
+  // Extract hash if Tonviewer URL was pasted
+  let txHash = raw;
+  const m = raw.match(/transaction\/([A-Za-z0-9_-]+)/i);
+  if (m && m[1]) txHash = m[1];
+
+  const btn = document.getElementById("btnVerifyManualDeposit");
+  btn.disabled = true;
+  btn.innerText = "...";
+
+  try {
+    const res = await callApi("/api/deposit/verify", { txHash }, { timeoutMs: 15000 });
+    document.getElementById("manualDepositTxHash").value = "";
+    playWinChime();
+    showWinModal(
+      "Deposit Verified!",
+      `+${Number(res.creditedTon || 0).toFixed(4)} TON`,
+      "Added to your Ad Deposit Balance.",
+      getTonSvgIcon(36)
+    );
+    switchPromoteSubTab("create");
+  } catch (err) {
+    showToast(err.message || "Could not verify transaction yet. Wait 15s and retry.");
+  } finally {
+    btn.disabled = false;
+    btn.innerText = "Verify";
+  }
+}
+
+async function manageMyCampaign(taskId, action) {
+  haptic("medium");
+  if (action === "cancel") {
+    const ok = await askConfirm("Cancel this campaign and refund remaining unused TON budget?");
+    if (!ok) return;
+  }
+
+  try {
+    const res = await callApi("/api/promote/manage", { taskId, action });
+    if (action === "cancel" && res.refundedTon > 0) {
+      showToast(`Campaign cancelled. ${Number(res.refundedTon).toFixed(4)} TON refunded.`);
+    } else {
+      showToast(`Campaign ${action}d successfully.`);
+    }
+  } catch (err) {
+    showToast(err.message || "Action failed.");
+  }
+}
+
+// =========================================================
+// 16. Task Execution & 3-Tier Proof Submission + Owner Review
+// =========================================================
+function completeDynamicTask(taskId) {
+  haptic();
+  ensureAudioContext();
+  if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
+  if (userData.completedSocial[taskId] || runningDynamicTasks[taskId]) return;
+
+  const task = cachedMergedTasks.find(t => String(t.id) === String(taskId));
+  if (!task || !task.url) return showToast("Task is no longer available.");
+
+  const proofStatus = userData.submittedProofs?.[taskId]?.status;
+  if (proofStatus === "pending") {
+    return showToast("Your proof is already pending review.");
+  }
+
+  // Tier 1: Real-Time Telegram Join Check
+  if (task.verifyMode === "realtime_join") {
+    if (!openedJoinTasks[taskId]) {
+      openedJoinTasks[taskId] = true;
+      openExternalSmartUrl(task.url);
+      renderHomePage();
+      showToast("Join the channel/group, then tap 'Verify Join'!");
+    } else {
+      verifyRealtimeJoinTask(taskId);
+    }
+    return;
+  }
+
+  // Tier 2: Telegram Channel Post View (Secret Code)
+  if (task.verifyMode === "secret_code") {
+    openCodeVerifyModal(taskId);
+    return;
+  }
+
+  // Tier 3: Screenshot & Note Proof
+  if (task.verifyMode === "screenshot_proof") {
+    openProofSubmitModal(taskId);
+    return;
+  }
+
+  // Default: Timed Visit / Partner Link
+  runningDynamicTasks[taskId] = true;
+  openExternalSmartUrl(task.url);
+
+  const btn = document.getElementById(`dynTaskBtn_${taskId}`);
+  const waitSec = Math.max(3, Math.min(30, Number(task.waitSeconds || 5)));
+  let remaining = waitSec;
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerText = `${remaining}s...`;
+  }
+
+  const timer = setInterval(async () => {
+    remaining -= 1;
+    const liveBtn = document.getElementById(`dynTaskBtn_${taskId}`);
+    if (liveBtn && remaining > 0) liveBtn.innerText = `${remaining}s...`;
+
+    if (remaining <= 0) {
+      clearInterval(timer);
+      if (liveBtn) liveBtn.innerText = "Claiming...";
+
+      try {
+        const res = await callApi("/api/task/social-claim", { taskId }, { lockKey: `social_${taskId}` });
+        const rewardAmt = Number(res.reward || task.reward || 1);
+        playWinChime();
+        showWinModal(
+          "Task Completed",
+          `+${rewardAmt} Spin${rewardAmt !== 1 ? "s" : ""}`,
+          `"${task.title}" verified and credited to your spin balance.`,
+          getUiIcon("bolt", 30)
+        );
+      } catch (err) {
+        showToast(err.message || "Could not verify task.");
+      } finally {
+        delete runningDynamicTasks[taskId];
+        renderHomePage();
+      }
+    }
+  }, 1000);
+}
+
+async function verifyRealtimeJoinTask(taskId) {
+  const task = cachedMergedTasks.find(t => String(t.id) === String(taskId));
+  if (!task) return;
+
+  runningDynamicTasks[taskId] = true;
+  renderHomePage();
+
+  try {
+    const res = await callApi("/api/task/verify-join", { taskId }, { lockKey: `join_${taskId}` });
+    const rewardAmt = Number(res.reward || task.reward || 1);
+    delete openedJoinTasks[taskId];
+    playWinChime();
+    showWinModal(
+      "Membership Verified!",
+      `+${rewardAmt} Spin${rewardAmt !== 1 ? "s" : ""}`,
+      `Real-time Telegram join check passed for "${task.title}".`,
+      getUiIcon("bolt", 30)
+    );
+  } catch (err) {
+    showToast(err.message || "Not joined yet! Please join the channel first.");
+  } finally {
+    delete runningDynamicTasks[taskId];
+    renderHomePage();
+  }
+}
+
+function openCodeVerifyModal(taskId) {
+  const task = cachedMergedTasks.find(t => String(t.id) === String(taskId));
+  if (!task) return;
+  injectDynamicStylesAndOverlays();
+
+  currentCodeTaskId = taskId;
+  document.getElementById("codeTaskSummary").innerHTML = `
+    <strong>${escapeHtml(task.title)}</strong><br>
+    ${escapeHtml(task.description || "Open the Telegram post and enter the secret code shown inside.")}
+  `;
+  const openBtn = document.getElementById("codeOpenUrlBtn");
+  if (openBtn) openBtn.onclick = () => openExternalSmartUrl(task.url);
+  const inp = document.getElementById("secretCodeInput");
+  if (inp) inp.value = "";
+  document.getElementById("codeVerifyOverlay")?.classList.add("show");
+}
+
+function closeCodeVerifyModal() {
+  document.getElementById("codeVerifyOverlay")?.classList.remove("show");
+}
+
+async function submitSecretCodeForm(e) {
+  e.preventDefault();
+  haptic("medium");
+  if (!currentCodeTaskId) return;
+  const code = document.getElementById("secretCodeInput")?.value.trim();
+  if (!code) return showToast("Please enter the code from the post.");
+
+  const btn = document.getElementById("btnVerifySecretCode");
+  btn.disabled = true;
+  btn.innerText = "Verifying...";
+
+  try {
+    const task = cachedMergedTasks.find(t => String(t.id) === String(currentCodeTaskId));
+    const res = await callApi("/api/task/verify-code", { taskId: currentCodeTaskId, code });
+    const rewardAmt = Number(res.reward || task?.reward || 1);
+    closeCodeVerifyModal();
+    playWinChime();
+    showWinModal(
+      "Post View Verified!",
+      `+${rewardAmt} Spin${rewardAmt !== 1 ? "s" : ""}`,
+      "Secret code matched! Reward credited to your balance.",
+      getUiIcon("bolt", 30)
+    );
+  } catch (err) {
+    showToast(err.message || "Incorrect code. Check the post and try again.");
+  } finally {
+    btn.disabled = false;
+    btn.innerText = "Verify Code & Claim Spins";
+  }
+}
+
+function openProofSubmitModal(taskId) {
+  const task = cachedMergedTasks.find(t => String(t.id) === String(taskId));
+  if (!task) return;
+  injectDynamicStylesAndOverlays();
+
+  currentProofTaskId = taskId;
+  currentProofScreenshotData = "";
+
+  document.getElementById("proofTaskSummary").innerHTML = `
+    <strong>${escapeHtml(task.title)}</strong><br>
+    <span>${escapeHtml(task.proofInstruction || task.description || "Complete the task and upload a clear screenshot proof.")}</span>
+  `;
+  const openBtn = document.getElementById("proofOpenUrlBtn");
+  if (openBtn) openBtn.onclick = () => openExternalSmartUrl(task.url);
+
+  const fileInput = document.getElementById("proofScreenshotInput");
+  if (fileInput) fileInput.value = "";
+  const previewImg = document.getElementById("proofPreviewImg");
+  if (previewImg) {
+    previewImg.style.display = "none";
+    previewImg.src = "";
+  }
+  const uploadLbl = document.getElementById("proofUploadLabel");
+  if (uploadLbl) uploadLbl.innerText = "Tap to select Screenshot Image";
+
+  const noteInput = document.getElementById("proofNoteInput");
+  if (noteInput) noteInput.value = userData.username ? `@${userData.username}` : "";
+
+  document.getElementById("proofSubmitOverlay")?.classList.add("show");
+}
+
+function closeProofSubmitModal() {
+  document.getElementById("proofSubmitOverlay")?.classList.remove("show");
+}
+
+function handleProofFileSelect(input) {
+  const file = input?.files?.[0];
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    return showToast("Please select a valid image screenshot.");
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    return showToast("Image is too large (max 15MB).");
+  }
+
+  const uploadLbl = document.getElementById("proofUploadLabel");
+  if (uploadLbl) uploadLbl.innerText = "Compressing screenshot...";
+
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxDim = 720;
+      let w = img.width;
+      let h = img.height;
+      if (w > maxDim || h > maxDim) {
+        if (w >= h) {
+          h = Math.round((h * maxDim) / w);
+          w = maxDim;
+        } else {
+          w = Math.round((w * maxDim) / h);
+          h = maxDim;
+        }
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, w, h);
+
+      let dataUrl = canvas.toDataURL("image/jpeg", 0.65);
+      if (dataUrl.length > 260000) {
+        dataUrl = canvas.toDataURL("image/jpeg", 0.45);
+      }
+
+      currentProofScreenshotData = dataUrl;
+      const previewImg = document.getElementById("proofPreviewImg");
+      if (previewImg) {
+        previewImg.src = dataUrl;
+        previewImg.style.display = "inline-block";
+      }
+      if (uploadLbl) uploadLbl.innerText = "Screenshot ready! Tap to change";
+    };
+    img.src = ev.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function submitTaskProofForm(e) {
+  e.preventDefault();
+  haptic("medium");
+  if (!currentProofTaskId) return;
+
+  if (!currentProofScreenshotData) {
+    return showToast("Please select a screenshot image first.");
+  }
+  const proofText = document.getElementById("proofNoteInput")?.value.trim();
+  if (!proofText) {
+    return showToast("Please enter your username or confirmation note.");
+  }
+
+  const btn = document.getElementById("btnSubmitProofForm");
+  btn.disabled = true;
+  btn.innerText = "Uploading Proof...";
+
+  try {
+    await callApi("/api/task/submit-proof", {
+      taskId: currentProofTaskId,
+      proofText,
+      screenshotDataUrl: currentProofScreenshotData
+    }, { timeoutMs: 16000 });
+
+    closeProofSubmitModal();
+    playWinChime();
+    showWinModal(
+      "Proof Submitted!",
+      "Pending Review",
+      "Once the campaign owner or auto-verifier approves your proof, your spins will be credited.",
+      getUiIcon("bolt", 30),
+      false
+    );
+  } catch (err) {
+    showToast(err.message || "Failed to submit proof.");
+  } finally {
+    btn.disabled = false;
+    btn.innerText = "Submit Proof for Review";
+  }
+}
+
+function openCampaignProofReviewer(taskId) {
+  haptic("light");
+  injectDynamicStylesAndOverlays();
+  currentReviewTaskId = taskId;
+
+  const task = getAllUserOwnedTasks().find(t => String(t.id) === String(taskId));
+  const summaryEl = document.getElementById("reviewerCampaignSummary");
+  if (summaryEl && task) {
+    summaryEl.innerHTML = `
+      <strong>${escapeHtml(task.title)}</strong><br>
+      Verified: <strong>${task.completedCount}/${task.maxCompletions}</strong> • Pending: <strong>${task.pendingCount || 0}</strong>
+    `;
+  }
+
+  const listEl = document.getElementById("reviewerProofsList");
+  if (listEl) listEl.innerHTML = `<div class="skeleton-list"><div class="skeleton-row"></div><div class="skeleton-row"></div></div>`;
+
+  document.getElementById("proofReviewerOverlay")?.classList.add("show");
+
+  if (reviewProofsListenerRef) {
+    reviewProofsListenerRef.off();
+  }
+  reviewProofsListenerRef = db.ref(`campaignProofs/${taskId}`);
+  reviewProofsListenerRef.on("value", (snap) => {
+    const items = [];
+    snap.forEach(child => {
+      const p = child.val();
+      if (p) items.push({ ...p, proofId: child.key });
+    });
+    items.sort((a, b) => {
+      if (a.status === "pending" && b.status !== "pending") return -1;
+      if (a.status !== "pending" && b.status === "pending") return 1;
+      return Number(b.createdAt || 0) - Number(a.createdAt || 0);
+    });
+    cachedReviewProofs = items;
+    renderReviewerProofsList();
+  }, () => {
+    if (listEl) listEl.innerHTML = `<p style="font-size:12px; color:var(--danger); text-align:center;">Unable to load proofs.</p>`;
+  });
+}
+
+function closeCampaignProofReviewer() {
+  document.getElementById("proofReviewerOverlay")?.classList.remove("show");
+  if (reviewProofsListenerRef) {
+    reviewProofsListenerRef.off();
+    reviewProofsListenerRef = null;
+  }
+}
+
+function renderReviewerProofsList() {
+  const listEl = document.getElementById("reviewerProofsList");
+  if (!listEl) return;
+
+  if (cachedReviewProofs.length === 0) {
+    listEl.innerHTML = `<p style="font-size:12.5px; color:var(--text-muted); text-align:center; padding:20px 0;">No proofs submitted for this campaign yet.</p>`;
+    return;
+  }
+
+  listEl.innerHTML = cachedReviewProofs.map(p => {
+    const statusLower = String(p.status || "pending").toLowerCase();
+    const statusCls = statusLower === "approved" ? "status-paid" : (statusLower === "rejected" ? "status-rejected" : "status-pending");
+    const imgSrc = p.screenshotUrl || p.screenshotDataUrl || "";
+
+    return `
+      <div class="proof-review-item">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <strong style="font-size:12.5px;">${escapeHtml(p.userName || maskUserId(p.userId))}</strong>
+          <span class="${statusCls}" style="text-transform:capitalize;">${escapeHtml(statusLower)}</span>
+        </div>
+        <div style="font-size:12px; color:#cbd5e1; margin-bottom:6px;">Note: ${escapeHtml(p.proofText || "--")}</div>
+        ${imgSrc ? `<img src="${escapeHtml(imgSrc)}" class="proof-preview-img" style="display:block; margin-bottom:8px;" alt="Submitted proof" loading="lazy" />` : ""}
+        ${statusLower === "pending" ? `
+          <div class="grid-2" style="margin-bottom:0; margin-top:8px;">
+            <button type="button" class="btn btn-accent btn-sm" onclick="reviewSubmittedProof('${escapeHtml(currentReviewTaskId)}', '${escapeHtml(p.proofId)}', 'approve')">
+              Approve & Pay
+            </button>
+            <button type="button" class="btn btn-outline btn-sm" style="color:#f87171; border-color:rgba(239,68,68,0.4);" onclick="reviewSubmittedProof('${escapeHtml(currentReviewTaskId)}', '${escapeHtml(p.proofId)}', 'reject')">
+              Reject Proof
+            </button>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+async function reviewSubmittedProof(taskId, proofId, decision) {
+  haptic("medium");
+  let reason = "";
+  if (decision === "reject") {
+    reason = "Screenshot did not match task requirements.";
+  }
+
+  try {
+    await callApi("/api/promote/review-proof", { taskId, proofId, decision, reason });
+    showToast(decision === "approve" ? "Proof approved & user rewarded!" : "Proof rejected & slot reopened.");
+  } catch (err) {
+    showToast(err.message || "Could not review proof.");
+  }
+}
+
+// =========================================================
+// 17. Verified Payouts & Payment Leaderboard Aggregation
 // =========================================================
 function rebuildPaymentLeaderboard() {
   const userNameMap = new Map();
@@ -2244,7 +3490,7 @@ function renderPublicPayoutsUI() {
 }
 
 // =========================================================
-// 16. Daily Bonus, Ads & Promote Channel/Bot Tasks (Rewards API)
+// 18. Daily Bonus, Ads & Legacy Social Tasks (Rewards API)
 // =========================================================
 async function claimDailyBonus() {
   haptic("medium");
@@ -2454,56 +3700,6 @@ function completeSocialTask(taskId) {
   }, 5000);
 }
 
-function completeDynamicTask(taskId) {
-  haptic();
-  ensureAudioContext();
-  if (!isFirebaseLoaded || !isConfigLoaded) return showToast("Please wait...");
-  if (userData.completedSocial[taskId] || runningDynamicTasks[taskId]) return;
-
-  const task = cachedMergedTasks.find(t => String(t.id) === String(taskId));
-  if (!task || !task.url) return showToast("Task is no longer available.");
-
-  runningDynamicTasks[taskId] = true;
-  openExternalSmartUrl(task.url);
-
-  const btn = document.getElementById(`dynTaskBtn_${taskId}`);
-  const waitSec = Math.max(3, Math.min(30, Number(task.waitSeconds || 5)));
-  let remaining = waitSec;
-
-  if (btn) {
-    btn.disabled = true;
-    btn.innerText = `${remaining}s...`;
-  }
-
-  const timer = setInterval(async () => {
-    remaining -= 1;
-    const liveBtn = document.getElementById(`dynTaskBtn_${taskId}`);
-    if (liveBtn && remaining > 0) liveBtn.innerText = `${remaining}s...`;
-
-    if (remaining <= 0) {
-      clearInterval(timer);
-      if (liveBtn) liveBtn.innerText = "Claiming...";
-
-      try {
-        const res = await callApi("/api/task/social-claim", { taskId }, { lockKey: `social_${taskId}` });
-        const rewardAmt = Number(res.reward || task.reward || 1);
-        playWinChime();
-        showWinModal(
-          "Task Completed",
-          `+${rewardAmt} Spin${rewardAmt !== 1 ? "s" : ""}`,
-          `"${task.title}" verified and credited to your spin balance.`,
-          getUiIcon("bolt", 30)
-        );
-      } catch (err) {
-        showToast(err.message || "Could not verify task.");
-      } finally {
-        delete runningDynamicTasks[taskId];
-        renderHomePage();
-      }
-    }
-  }, 1000);
-}
-
 let adsgramTaskListenerAttached = false;
 function initAdsgramTaskWidget() {
   const widget = document.getElementById("adsgramTaskWidget");
@@ -2521,7 +3717,7 @@ function initAdsgramTaskWidget() {
 }
 
 // =========================================================
-// 17. Lucky Spin Wheel (Super Getup Canvas + 60fps Synced Ticks)
+// 19. Lucky Spin Wheel (Super Getup Canvas + 60fps Synced Ticks)
 // =========================================================
 function drawWheelOnCanvas(canvas, force = false) {
   if (!canvas || SPIN_SEGMENTS.length === 0) return;
@@ -2562,7 +3758,6 @@ function drawWheelOnCanvas(canvas, force = false) {
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // Subtle luxury glossy highlight on even slices
     if (i % 2 === 0) {
       ctx.save();
       ctx.beginPath();
@@ -2590,7 +3785,6 @@ function drawWheelOnCanvas(canvas, force = false) {
     ctx.restore();
   }
 
-  // Inner metallic gold trim ring
   ctx.beginPath();
   ctx.arc(cx, cy, radius - 12, 0, 2 * Math.PI);
   ctx.lineWidth = 1;
@@ -2732,7 +3926,7 @@ async function spinWheel() {
 }
 
 // =========================================================
-// 18. Leaderboard & Payment Leaderboard (3 Tabs)
+// 20. Leaderboard & Payment Leaderboard (3 Tabs)
 // =========================================================
 function normalizeLeaderboardEntries(snap) {
   const users = [];
@@ -2839,7 +4033,6 @@ function renderLeaderboardUI() {
   const myScoreLabel = document.getElementById("myScoreLabel");
   const myScoreValue = document.getElementById("myScoreValue");
 
-  // Manage Payment Leaderboard Summary Banner
   let payoutSummary = document.getElementById("payoutLeaderboardSummary");
   if (activeLeaderboardTab === "payouts") {
     if (!payoutSummary) {
@@ -2862,7 +4055,6 @@ function renderLeaderboardUI() {
     payoutSummary.remove();
   }
 
-  // ===== PAYMENT LEADERBOARD TAB =====
   if (activeLeaderboardTab === "payouts") {
     const sortedPaid = cachedPaymentLeaderboard;
     const myIdx = sortedPaid.findIndex(u => u.id === USER_ID);
@@ -2939,7 +4131,6 @@ function renderLeaderboardUI() {
     return;
   }
 
-  // ===== TOP TON & TOP REFERRERS TABS =====
   if (cachedLeaderboardUsers.length === 0) {
     podiumEl.innerHTML = "";
     listEl.innerHTML = `<p style="font-size:12px; color:var(--text-muted); text-align:center; padding:16px 0;">Loading rankings...</p>`;
@@ -3028,7 +4219,7 @@ function renderLeaderboardUI() {
 }
 
 // =========================================================
-// 19. Referral Functions
+// 21. Referral Functions
 // =========================================================
 function copyReferLink() {
   haptic();
@@ -3073,7 +4264,7 @@ function shareReferLink() {
 }
 
 // =========================================================
-// 20. TON Connect (Dark Theme) + Manual Address + Withdraw
+// 22. TON Connect (Dark Theme) + Manual Address + Withdraw
 // =========================================================
 function isValidTonAddress(addr) {
   return /^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$/.test(String(addr || "").trim());
@@ -3112,13 +4303,12 @@ async function syncTonConnectWalletToServer(wallet) {
     showToast(err.message || "Failed to sync TON wallet.");
   } finally {
     isSyncingTonWallet = false;
+    renderPromoteHubDynamicData();
   }
 }
 
 function initTonConnect() {
   const btnRoot = document.getElementById("ton-connect-btn");
-  if (!btnRoot) return;
-
   const botUsername = (CONFIG.botUsername || "").replace(/^@/, "").trim();
 
   if (tonConnectInitialized && tonConnectUI) {
@@ -3148,12 +4338,15 @@ function initTonConnect() {
 
   const tcOptions = {
     manifestUrl: manifestUrl,
-    buttonRootId: "ton-connect-btn",
     uiPreferences: {
       theme: "DARK",
       borderRadius: "m"
     }
   };
+
+  if (btnRoot) {
+    tcOptions.buttonRootId = "ton-connect-btn";
+  }
 
   if (botUsername) {
     tcOptions.actionsConfiguration = {
@@ -3239,7 +4432,7 @@ async function submitWithdraw(e) {
 }
 
 // =========================================================
-// 21. Ultra-Fast Parallel App Bootstrap
+// 23. Ultra-Fast Parallel App Bootstrap
 // =========================================================
 document.addEventListener("DOMContentLoaded", () => {
   injectDynamicStylesAndOverlays();
@@ -3252,7 +4445,7 @@ document.addEventListener("DOMContentLoaded", () => {
     return;
   }
 
-  const deepTabs = new Set(["home", "spin", "ranks", "refer", "withdraw"]);
+  const deepTabs = new Set(["home", "spin", "ranks", "refer", "withdraw", "promote"]);
   if (deepTabs.has(INITIAL_START_PARAM)) {
     if (!switchTab(INITIAL_START_PARAM)) {
       const pageMap = {
@@ -3271,7 +4464,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // Instant 0ms render from local cache
   hydrateUiFromCache();
   rebuildMergedTasks();
   drawSpinWheel();
@@ -3281,7 +4473,6 @@ document.addEventListener("DOMContentLoaded", () => {
     hideSpinLoader(true);
   }
 
-  // Parallel non-blocking listeners & network calls
   initFirebaseConfigListener();
   initDynamicTasksListener();
   initUserInFirebase();
