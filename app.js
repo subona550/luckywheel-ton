@@ -2952,19 +2952,42 @@ async function depositViaTonConnect() {
       ]
     });
 
-    btn.innerText = "Verifying on TON...";
-    showToast("Transaction sent! Verifying on TON blockchain...");
+    const senderAddr = tonConnectUI.wallet?.account?.address || "";
+    showToast("Transaction sent! Waiting for TON blockchain confirmation...");
 
-    const res = await callApi("/api/deposit/verify", {
-      boc: txResult?.boc || "",
-      expectedTon: amount,
-      senderAddress: tonConnectUI.wallet?.account?.address || ""
-    }, { timeoutMs: 20000 });
+    let verifiedRes = null;
+    const maxAttempts = 12;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      btn.innerText = `Confirming on TON (${attempt}/${maxAttempts})...`;
+      await new Promise(r => setTimeout(r, attempt === 1 ? 5000 : 4000));
+
+      try {
+        const res = await callApi("/api/deposit/verify", {
+          boc: txResult?.boc || "",
+          expectedTon: amount,
+          senderAddress: senderAddr
+        }, { timeoutMs: 15000, lockKey: `dep_poll_${attempt}` });
+
+        if (res && res.ok) {
+          verifiedRes = res;
+          break;
+        }
+      } catch (pollErr) {
+        if (attempt === maxAttempts) {
+          throw pollErr;
+        }
+      }
+    }
+
+    if (!verifiedRes) {
+      throw new Error("Taking longer than usual. Paste your TX Hash below to verify.");
+    }
 
     playWinChime();
     showWinModal(
       "Deposit Credited!",
-      `+${Number(res.creditedTon || amount).toFixed(4)} TON`,
+      `+${Number(verifiedRes.creditedTon || amount).toFixed(4)} TON`,
       "Your Ad Deposit Balance has been credited. You can now launch campaigns!",
       getTonSvgIcon(36)
     );
