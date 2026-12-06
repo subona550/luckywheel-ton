@@ -13,10 +13,10 @@ firebase.initializeApp(firebaseConfig);
 const rtdb = firebase.database();
 
 // আপনার টেলিগ্রাম বটের ইউজারনেম (@ ছাড়া)
-const BOT_USERNAME = "YourBotUsername";
+const BOT_USERNAME = "LuckyWheel_TONBot";
 
 // আপনার নিজের টেলিগ্রাম User ID এখানে বসান (প্রোফাইল পেজে আপনার ID দেখাবে)
-const ADMIN_IDS = ["YOUR_TELEGRAM_ID"];
+const ADMIN_IDS = ["5715167700"];
 
 // প্রোডাকশনে false রাখুন যাতে টেলিগ্রামের বাইরে কেউ ডামি অ্যাকাউন্ট তৈরি করতে না পারে
 const ALLOW_BROWSER_DEMO = false;
