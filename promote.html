@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>প্রোমোট করুন - TaskEarn</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link rel="stylesheet" href="style.css?v=4" />
+</head>
+<body>
+
+  <div id="loader" class="loader-overlay">
+    <div class="spinner"></div>
+    <p style="font-size:12px; color:#cbd5e1;">প্রোমোট পেজ লোড হচ্ছে...</p>
+  </div>
+
+  <header class="app-header">
+    <div class="user-row">
+      <div id="user-avatar" class="avatar">U</div>
+      <div>
+        <h1 class="user-name"><span id="user-name">...</span> <i class="fa-solid fa-shield-halved text-green"></i></h1>
+        <p class="user-id">TG ID: <span id="user-id">...</span></p>
+      </div>
+    </div>
+    <div class="bal-group">
+      <div class="bal-pill"><span class="bal-label">ইনকাম</span><span class="bal-val-green">৳<span id="earn-balance">0.00</span></span></div>
+      <div class="bal-pill"><span class="bal-label">অ্যাড</span><span class="bal-val-amber">৳<span id="ad-balance">0.00</span></span></div>
+    </div>
+  </header>
+
+  <main class="page-wrap">
+    <div class="card">
+      <h2 class="section-title">নতুন কাজ প্রোমোট করুন</h2>
+      <p class="section-sub" style="margin-bottom:12px;">সর্বনিম্ন রেট: <b class="text-amber">৳<span id="ui-min-rate">1</span></b> (কম/বেশি করতে পারবেন)</p>
+
+      <form onsubmit="createTask(event)" class="form-stack">
+        <div>
+          <label class="form-label">প্ল্যাটফর্ম</label>
+          <select id="promo-platform" required class="form-control">
+            <option value="youtube">YouTube (Subscribe / Watch / Like)</option>
+            <option value="telegram">Telegram (Channel / Group / Bot)</option>
+            <option value="facebook">Facebook (Page / Follow / Like)</option>
+            <option value="tiktok">TikTok (Follow / Like)</option>
+            <option value="twitter">Twitter / X (Follow / Retweet)</option>
+            <option value="website">Website (Visit / Sign Up)</option>
+          </select>
+        </div>
+        <div>
+          <label class="form-label">কাজের টাইটেল</label>
+          <input type="text" id="promo-title" required placeholder="যেমন: আমার ইউটিউব চ্যানেল সাবস্ক্রাইব" class="form-control" />
+        </div>
+        <div>
+          <label class="form-label">লিংক (URL)</label>
+          <input type="url" id="promo-link" required placeholder="https://..." class="form-control" />
+        </div>
+        <div>
+          <label class="form-label">কাজের নিয়ম</label>
+          <textarea id="promo-desc" rows="2" required placeholder="কীভাবে কাজ করতে হবে তা লিখুন..." class="form-control"></textarea>
+        </div>
+
+        <div class="grid-2">
+          <div><label class="form-label label-cyan">১ম প্রুফ কী হবে?</label><input type="text" id="promo-p1" required value="সাবস্ক্রাইব স্ক্রিনশট" class="form-control" /></div>
+          <div><label class="form-label label-cyan">২য় প্রুফ কী হবে?</label><input type="text" id="promo-p2" required value="লাইক ও কমেন্ট স্ক্রিনশট" class="form-control" /></div>
+        </div>
+
+        <div class="grid-2">
+          <div><label class="form-label">কতজন কাজ করবে?</label><input type="number" id="promo-qty" min="1" value="10" oninput="calcTotalCost()" required class="form-control" /></div>
+          <div><label class="form-label">প্রতি কাজের রেট (৳)</label><input type="number" id="promo-reward" step="0.5" value="2" oninput="calcTotalCost()" required class="form-control" /></div>
+        </div>
+
+        <div class="cost-box">
+          <span class="text-muted">মোট খরচ (<span id="ui-fee-percent">5</span>% ফি সহ):</span>
+          <b class="text-amber" style="font-size:15px;">৳<span id="promo-total-cost">21.00</span></b>
+        </div>
+
+        <button id="create-task-btn" type="submit" class="btn btn-gradient btn-block">
+          <i class="fa-solid fa-bullhorn"></i> ক্যাম্পেইন পাবলিশ করুন
+        </button>
+      </form>
+    </div>
+
+    <div>
+      <h3 style="font-size:14px; margin:0 0 10px;">আমার চালু ক্যাম্পেইন (রেট ও স্ট্যাটাস)</h3>
+      <div id="my-campaigns-list" class="card-stack"></div>
+    </div>
+  </main>
+
+  <!-- Edit Rate Modal -->
+  <div id="edit-rate-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 style="font-size:15px; margin:0;">কাজের রেট পরিবর্তন করুন</h3>
+        <button onclick="closeEditRateModal()" class="modal-close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <form onsubmit="saveNewTaskRate(event)" class="form-stack">
+        <input type="hidden" id="edit-rate-task-id" />
+        <p id="edit-rate-task-title" style="font-size:12px; color:#cbd5e1; margin:0;"></p>
+        <div>
+          <label class="form-label">নতুন প্রতি কাজের রেট (৳)</label>
+          <input type="number" step="0.5" id="edit-rate-input" required class="form-control" />
+          <p class="section-sub" style="margin-top:6px;">*রেট বাড়ালে বাড়তি টাকা অ্যাড ব্যালেন্স থেকে কাটা হবে, কমালে ফেরত পাবেন।</p>
+        </div>
+        <button type="submit" class="btn btn-blue btn-block">রেট আপডেট করুন</button>
+      </form>
+    </div>
+  </div>
+
+  <nav class="bottom-nav">
+    <a href="index.html" class="nav-link"><i class="fa-solid fa-list-check"></i><span>কাজ করুন</span></a>
+    <a href="promote.html" class="nav-link active"><i class="fa-solid fa-bullhorn"></i><span>প্রোমোট</span></a>
+    <a href="verify.html" class="nav-link"><i class="fa-solid fa-clipboard-check"></i><span>প্রুফ যাচাই</span></a>
+    <a href="wallet.html" class="nav-link"><i class="fa-solid fa-shield-halved"></i><span>প্রোফাইল ও ওয়ালেট</span></a>
+  </nav>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="firebase-core.js?v=4"></script>
+  <script>
+    const { db, esc, showToast, initAppCore } = window.AppCore;
+    let ctx = null, allTasks = {}, settings = { minTaskRate: 1, serviceFeePercent: 5 };
+
+    window.onSettingsUpdate = (s) => {
+      settings = s;
+      document.getElementById("ui-min-rate").innerText = s.minTaskRate;
+      document.getElementById("ui-fee-percent").innerText = s.serviceFeePercent;
+      document.getElementById("promo-reward").min = s.minTaskRate;
+      calcTotalCost();
+    };
+
+    initAppCore((appCtx) => {
+      ctx = appCtx;
+      window.onSettingsUpdate(ctx.getSettings());
+      db.ref("tasks").on("value", (s) => { allTasks = s.val() || {}; renderMyCampaigns(); });
+    });
+
+    function calcTotalCost() {
+      const qty = Number(document.getElementById("promo-qty").value) || 0;
+      const rate = Number(document.getElementById("promo-reward").value) || 0;
+      const fee = 1 + (Number(settings.serviceFeePercent || 5) / 100);
+      const total = qty * rate * fee;
+      document.getElementById("promo-total-cost").innerText = total.toFixed(2);
+      return total;
+    }
+
+    async function createTask(e) {
+      e.preventDefault();
+      const qty = Number(document.getElementById("promo-qty").value);
+      const reward = Number(document.getElementById("promo-reward").value);
+      if (reward < settings.minTaskRate) return showToast("সর্বনিম্ন রেট ৳" + settings.minTaskRate, "warning");
+
+      const btn = document.getElementById("create-task-btn");
+      btn.disabled = true;
+
+      try {
+        const totalCost = calcTotalCost();
+        const balSnap = await db.ref("users/" + ctx.currentUserId + "/adBalance").once("value");
+        if ((balSnap.val() || 0) < totalCost) {
+          return showToast("পর্যাপ্ত অ্যাড ব্যালেন্স নেই! প্রয়োজন ৳" + totalCost.toFixed(2), "error");
+        }
+
+        const tx = await db.ref("users/" + ctx.currentUserId + "/adBalance").transaction((bal) => {
+          if (bal === null) return;
+          if (bal < totalCost) return;
+          return Number((bal - totalCost).toFixed(2));
+        });
+        if (!tx.committed) return showToast("ব্যালেন্স কাটা যায়নি, আবার চেষ্টা করুন।", "error");
+
+        const taskId = "task_" + Date.now();
+        await db.ref("tasks/" + taskId).set({
+          id: taskId, ownerId: ctx.currentUserId, ownerName: ctx.currentUserName,
+          platform: document.getElementById("promo-platform").value,
+          title: document.getElementById("promo-title").value.trim(),
+          link: document.getElementById("promo-link").value.trim(),
+          desc: document.getElementById("promo-desc").value.trim(),
+          proof1Label: document.getElementById("promo-p1").value.trim(),
+          proof2Label: document.getElementById("promo-p2").value.trim(),
+          totalQty: qty, reward, doneQty: 0, status: "active", createdAt: Date.now()
+        });
+        e.target.reset();
+        calcTotalCost();
+        showToast("ক্যাম্পেইন সফলভাবে পাবলিশ হয়েছে!", "success");
+      } catch (err) {
+        showToast("সমস্যা হয়েছে: " + err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function renderMyCampaigns() {
+      if (!ctx) return;
+      const el = document.getElementById("my-campaigns-list");
+      const mine = Object.values(allTasks).filter(t => t.ownerId === ctx.currentUserId).sort((a, b) => b.createdAt - a.createdAt);
+      if (mine.length === 0) {
+        el.innerHTML = `<div class="empty-box">আপনার কোনো ক্যাম্পেইন নেই।</div>`;
+        return;
+      }
+      el.innerHTML = mine.map(t => `
+        <div class="card" style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px;">
+          <div>
+            <h4 style="font-size:13px; margin:0 0 4px;">${esc(t.title)}</h4>
+            <p style="font-size:11px; color:#94a3b8; margin:0;">কাজ: ${t.doneQty}/${t.totalQty} • রেট: <b class="text-green">৳${t.reward}</b> • <span class="${t.status === 'active' ? 'text-blue' : 'text-amber'}">${t.status === 'active' ? 'চালু' : 'বিরতি'}</span></p>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0;">
+            <button onclick="toggleTaskStatus('${esc(t.id)}')" class="btn btn-outline btn-sm">${t.status === 'active' ? 'Pause' : 'Start'}</button>
+            <button onclick="openEditRateModal('${esc(t.id)}')" class="btn btn-blue btn-sm">রেট</button>
+          </div>
+        </div>`).join("");
+    }
+
+    async function toggleTaskStatus(taskId) {
+      const t = allTasks[taskId];
+      if (!t) return;
+      const next = t.status === "active" ? "paused" : "active";
+      await db.ref("tasks/" + taskId).update({ status: next });
+      showToast(next === "active" ? "ক্যাম্পেইন চালু হয়েছে!" : "সাময়িক বন্ধ করা হয়েছে।", "info");
+    }
+
+    function openEditRateModal(taskId) {
+      const t = allTasks[taskId];
+      if (!t) return;
+      document.getElementById("edit-rate-task-id").value = t.id;
+      document.getElementById("edit-rate-task-title").innerText = t.title;
+      document.getElementById("edit-rate-input").value = t.reward;
+      document.getElementById("edit-rate-input").min = settings.minTaskRate;
+      document.getElementById("edit-rate-modal").classList.remove("hidden");
+    }
+
+    function closeEditRateModal() {
+      document.getElementById("edit-rate-modal").classList.add("hidden");
+    }
+
+    async function saveNewTaskRate(e) {
+      e.preventDefault();
+      const taskId = document.getElementById("edit-rate-task-id").value;
+      const newRate = Number(document.getElementById("edit-rate-input").value);
+      const t = allTasks[taskId];
+      if (!t || newRate < settings.minTaskRate) return showToast("সর্বনিম্ন রেট ৳" + settings.minTaskRate, "warning");
+
+      const diff = (newRate - t.reward) * Math.max(0, t.totalQty - t.doneQty);
+      if (diff > 0) {
+        const balSnap = await db.ref("users/" + ctx.currentUserId + "/adBalance").once("value");
+        if ((balSnap.val() || 0) < diff) return showToast("বাড়তি ৳" + diff.toFixed(2) + " অ্যাড ব্যালেন্সে নেই!", "error");
+        await db.ref("users/" + ctx.currentUserId + "/adBalance").transaction(b => b === null ? undefined : Number((b - diff).toFixed(2)));
+      } else if (diff < 0) {
+        await db.ref("users/" + ctx.currentUserId + "/adBalance").transaction(b => Number(((b || 0) + Math.abs(diff)).toFixed(2)));
+      }
+      await db.ref("tasks/" + taskId).update({ reward: newRate });
+      closeEditRateModal();
+      showToast("কাজের রেট আপডেট হয়েছে!", "success");
+    }
+  </script>
+</body>
+</html>

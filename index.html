@@ -1,522 +1,239 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="bn">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <title>LuckyWheel TON</title>
-
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>কাজ করুন - TaskEarn</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tonconnect/ui@2.4.4/dist/tonconnect-ui.min.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
-  <script src="https://sad.adsgram.ai/js/sad.min.js"></script>
-
-  <link rel="stylesheet" href="style.css?v=6.1" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link rel="stylesheet" href="style.css?v=4" />
 </head>
 <body>
 
-  <!-- Sticky Glass Top Header -->
-  <header class="top-bar">
-    <div class="user-info">
-      <div class="avatar" id="userAvatar">U</div>
+  <div id="loader" class="loader-overlay">
+    <div class="spinner"></div>
+    <p style="font-size:12px; color:#cbd5e1;">কাজ লোড হচ্ছে...</p>
+  </div>
+
+  <header class="app-header">
+    <div class="user-row">
+      <div id="user-avatar" class="avatar">U</div>
       <div>
-        <div class="user-name" id="userName">Connecting...</div>
-        <div class="user-id" id="userId">ID: ------</div>
+        <h1 class="user-name"><span id="user-name">...</span> <i class="fa-solid fa-shield-halved text-green"></i></h1>
+        <p class="user-id">TG ID: <span id="user-id">...</span></p>
       </div>
     </div>
-    <div class="header-pills">
-      <div class="spin-pill" onclick="switchTab('spin')">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>
-        <span id="headerSpins">0</span>
-      </div>
-      <div class="ton-pill" onclick="switchTab('withdraw')">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="11" fill="#0ea5e9"/><path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/></svg>
-        <span id="headerTon">0.0000</span>
-      </div>
+    <div class="bal-group">
+      <div class="bal-pill"><span class="bal-label">ইনকাম</span><span class="bal-val-green">৳<span id="earn-balance">0.00</span></span></div>
+      <div class="bal-pill"><span class="bal-label">অ্যাড</span><span class="bal-val-amber">৳<span id="ad-balance">0.00</span></span></div>
     </div>
   </header>
 
-  <div id="toast" class="toast">Notification</div>
+  <main class="page-wrap">
+    <div id="local-warn" class="warn-banner hidden">
+      আপনি লোকাল ফাইল (file://) থেকে দেখছেন। লাইভ Firebase ডেটা চালু করতে ফোল্ডারটি <b>Netlify Drop</b> বা <b>Vercel</b>-এ আপলোড করুন।
+    </div>
 
-  <main class="container">
-
-    <!-- ==================== TAB 1: HOME & TASKS ==================== -->
-    <section id="view-home" class="tab-view active">
-      <div class="notice-box">
-        <div class="notice-pro-wrap">
-          <div class="notice-pro-icon">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
-          </div>
-          <div class="notice-pro-text">
-            <strong>Update:</strong> Claim free daily check-in spins, play the Lucky Wheel to win TON rewards, and promote your own channels, bots or websites!
-          </div>
-        </div>
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">উপলব্ধ কাজসমূহ</h2>
+        <p class="section-sub">প্রতিটি কাজে অবশ্যই ২টি প্রুফ দিতে হবে</p>
       </div>
+      <span id="total-tasks-badge" class="badge-blue">0 টি কাজ</span>
+    </div>
 
-      <div class="balance-card">
-        <div class="balance-top-row">
-          <span class="balance-label">Your Withdrawable Balance</span>
-          <span class="ton-rate-pill" id="liveTonRatePill">TON Live</span>
-        </div>
-        <div class="balance-amount">
-          <svg width="28" height="28" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="11" fill="rgba(255,255,255,0.22)"/><path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/></svg>
-          <span><span id="homeTon">0.0000</span> TON</span>
-        </div>
-        <div id="homeTonUsd" class="usd-sub-pill"></div>
-        <div class="balance-sub">
-          <span>Available Spins: <strong style="color:#fde047;"><span id="homeSpins">0</span></strong></span>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <button type="button" class="btn btn-outline btn-sm" style="background:rgba(15,23,42,0.45); border-color:rgba(255,255,255,0.28); color:#fff;" onclick="openPromoteHub('create')">
-              Promote
-            </button>
-            <button type="button" class="btn btn-warning btn-sm" onclick="switchTab('spin')">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>
-              <span>Spin Now</span>
-            </button>
-          </div>
-        </div>
-      </div>
+    <div class="filter-row">
+      <button onclick="filterTasks('all', this)" class="filter-btn active">সবগুলো</button>
+      <button onclick="filterTasks('youtube', this)" class="filter-btn"><i class="fa-brands fa-youtube text-yt"></i> YouTube</button>
+      <button onclick="filterTasks('telegram', this)" class="filter-btn"><i class="fa-brands fa-telegram text-tg"></i> Telegram</button>
+      <button onclick="filterTasks('facebook', this)" class="filter-btn"><i class="fa-brands fa-facebook text-fb"></i> Facebook</button>
+      <button onclick="filterTasks('tiktok', this)" class="filter-btn"><i class="fa-brands fa-tiktok text-tt"></i> TikTok</button>
+      <button onclick="filterTasks('twitter', this)" class="filter-btn"><i class="fa-brands fa-x-twitter text-x"></i> Twitter/X</button>
+      <button onclick="filterTasks('website', this)" class="filter-btn"><i class="fa-solid fa-globe text-web"></i> Website</button>
+    </div>
 
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/></svg>
-            <span>Daily Free Check-In</span>
-          </span>
-          <span id="dailyBonusRewardText" class="reward-pill">+2 Spins</span>
-        </div>
-        <p style="font-size:12px; color:var(--text-muted); margin-bottom:12px; line-height:1.5;">
-          Claim your free daily bonus spins once every 24 hours — no ad required.
-        </p>
-        <button type="button" id="dailyBonusBtn" class="btn btn-accent" onclick="claimDailyBonus()">
-          Claim Daily Free Spins
-        </button>
-      </div>
-
-      <div class="grid-2">
-        <div class="stat-box">
-          <div class="stat-num" id="statAdsToday">0</div>
-          <div class="stat-lbl">Tasks Completed Today</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-num" id="statTotalSpins">0</div>
-          <div class="stat-lbl">Total Spins Played</div>
-        </div>
-      </div>
-
-      <div class="section-title" style="margin-top:6px;">
-        <span class="title-with-icon">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="#38bdf8"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
-          <span>Optional Bonus Tasks</span>
-        </span>
-        <span style="font-size:11px; color:var(--text-muted);">Resets Daily (UTC)</span>
-      </div>
-
-      <div class="task-item">
-        <div class="task-left">
-          <div class="task-icon bg-adsgram">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg>
-          </div>
-          <div>
-            <div class="task-title">Adsgram Rewarded Video</div>
-            <div class="task-desc">Watched today: <span id="adsgramCount">0</span>/<span id="adsgramLimit">20</span></div>
-            <span class="task-badge" id="adsgramRewardText">Optional Ad • +1 Spin</span>
-          </div>
-        </div>
-        <button type="button" id="btnAdsgram" class="btn btn-primary btn-sm" style="min-width:78px;" onclick="watchAdsgramAd()">Watch Ad</button>
-      </div>
-
-      <div class="task-item">
-        <div class="task-left">
-          <div class="task-icon bg-monetag">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L2 7l10 5 10-5-10-5zm0 7L4.5 12.75 12 16.5l7.5-3.75L12 9zm0 5.5L4.5 18.25 12 22l7.5-3.75L12 14.5z"/></svg>
-          </div>
-          <div>
-            <div class="task-title">Monetag Bonus Ad</div>
-            <div class="task-desc">Watched today: <span id="monetagCount">0</span>/<span id="monetagLimit">25</span></div>
-            <span class="task-badge" id="monetagRewardText">Optional Ad • +1 Spin</span>
-          </div>
-        </div>
-        <button type="button" id="btnMonetag" class="btn btn-primary btn-sm" style="min-width:78px;" onclick="watchMonetagAd()">Watch Ad</button>
-      </div>
-
-      <div class="task-item">
-        <div class="task-left">
-          <div class="task-icon bg-adsterra">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14A8.26 8.26 0 0 1 4 12c0-.69.09-1.36.26-2h3.38a16.5 16.5 0 0 0 0 4zm.81 2h2.95a15.65 15.65 0 0 0 1.38 3.56A8.03 8.03 0 0 1 5.07 16zm2.95-8H5.07a8.03 8.03 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.02 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.4 14.4 0 0 1 0-4h4.68a14.4 14.4 0 0 1 0 4zm.26 5.56A15.65 15.65 0 0 0 15.98 16h2.95a8.03 8.03 0 0 1-4.33 3.56zM16.36 14a16.5 16.5 0 0 0 0-4h3.38c.17.64.26 1.31.26 2s-.09 1.36-.26 2z"/></svg>
-          </div>
-          <div>
-            <div class="task-title">Sponsor Website Visit</div>
-            <div class="task-desc">Stay 15s to claim (<span id="adsterraCount">0</span>/<span id="adsterraLimit">15</span>)</div>
-            <span class="task-badge" id="adsterraRewardText">Optional Visit • +1 Spin</span>
-          </div>
-        </div>
-        <button type="button" id="btnAdsterra" class="btn btn-warning btn-sm" style="min-width:78px;" onclick="visitAdsterraLink()">Visit</button>
-      </div>
-
-      <div class="card" style="display:none;">
-        <div class="section-title" style="margin-bottom:6px;">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-            <span>Sponsor Task</span>
-          </span>
-          <span style="font-size:12px; color:var(--gold);" id="adsgramTaskRewardText">+2 Spins</span>
-        </div>
-        <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
-          Complete this optional sponsor task to earn instant bonus spins.
-        </p>
-        <adsgram-task id="adsgramTaskWidget"></adsgram-task>
-      </div>
-
-      <div class="task-item">
-        <div class="task-left">
-          <div class="task-icon bg-tg">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
-          </div>
-          <div>
-            <div class="task-title">Join Official Channel</div>
-            <div class="task-desc">Stay updated on live payout proofs</div>
-            <span class="task-badge" id="tgJoinRewardText">+3 Spins (One-time)</span>
-          </div>
-        </div>
-        <button type="button" id="btnTgJoin" class="btn btn-accent btn-sm" style="min-width:78px;" onclick="completeSocialTask('tg_channel')">Join</button>
-      </div>
-
-      <!-- Self-Serve Promote & Deposit CTA Banner -->
-      <div id="promoteCtaBanner" class="promote-cta-card">
-        <div class="promote-cta-left">
-          <div class="promote-cta-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
-          </div>
-          <div style="min-width:0;">
-            <div class="promote-cta-title">Promote Your Channel or Website</div>
-            <div class="promote-cta-sub">Use your balance or deposit TON • Real-time & Proof Verified</div>
-          </div>
-        </div>
-        <button type="button" class="btn btn-primary btn-sm" onclick="openPromoteHub('create')">Promote</button>
-      </div>
-
-      <!-- Dynamic Firebase Promote Channels, Bots & Proof Tasks Render Here -->
-      <div id="dynamicTasksList"></div>
-
-      <div class="banner-slot" style="display:none;"></div>
-    </section>
-
-    <!-- ==================== TAB 2: LUCKY SPIN (SUPER GETUP) ==================== -->
-    <section id="view-spin" class="tab-view">
-      <div class="spin-hero-card super-getup">
-        <div id="spinProHeader" class="spin-pro-header">
-          <span class="spin-pro-badge"><span class="spin-live-dot"></span> Super TON Wheel</span>
-          <button type="button" id="soundToggleBtn" class="sound-toggle-btn" onclick="toggleSoundMute()">Sound</button>
-        </div>
-
-        <div class="spin-stats-row">
-          <span>Spins: <strong style="color:#fde047;"><span id="spinPageSpins">0</span></strong></span>
-          <span>Balance: <strong style="color:#7dd3fc;"><span id="spinPageTon">0.0000</span> TON</strong></span>
-        </div>
-
-        <div id="spinQuickStats" class="spin-quick-stats">
-          <div class="spin-qstat-box">
-            <div class="spin-qstat-val" style="color:#fde047;" id="qStatSpins">0</div>
-            <div class="spin-qstat-lbl">Spins Left</div>
-          </div>
-          <div class="spin-qstat-box">
-            <div class="spin-qstat-val" style="color:#7dd3fc;" id="qStatWonTon">0.0000</div>
-            <div class="spin-qstat-lbl">Total Won TON</div>
-          </div>
-          <div class="spin-qstat-box">
-            <div class="spin-qstat-val" style="color:#34d399;" id="qStatTotalSpins">0</div>
-            <div class="spin-qstat-lbl">Total Spins</div>
-          </div>
-        </div>
-
-        <div class="wheel-stage">
-          <div class="wheel-halo"></div>
-          <div class="wheel-pointer"></div>
-          <div class="wheel-outer-ring">
-            <div class="wheel-canvas-wrap">
-              <canvas id="spinWheelCanvas" width="264" height="264"></canvas>
-            </div>
-            <div class="wheel-hub">TON</div>
-          </div>
-        </div>
-
-        <div id="spinResultBox" class="spin-result-banner"></div>
-
-        <button type="button" id="btnSpinNow" class="btn btn-gradient btn-spin-ready" onclick="spinWheel()">
-          SPIN & WIN TON (1 Spin)
-        </button>
-
-        <button type="button" id="btnNeedSpins" class="btn btn-outline" style="margin-top:10px; display:none;" onclick="switchTab('home')">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg>
-          <span>Get Free Spins on Home</span>
-        </button>
-      </div>
-
-      <div id="prizeOddsCard" class="card"></div>
-
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            <span>Recent Spin Results</span>
-          </span>
-          <span style="font-size:11px; color:var(--text-muted);">Last 10 Spins</span>
-        </div>
-        <div id="recentSpinsList">
-          <div class="skeleton-list">
-            <div class="skeleton-row"></div>
-            <div class="skeleton-row"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== TAB 3: LEADERBOARD & PAYMENT LEADERBOARD ==================== -->
-    <section id="view-ranks" class="tab-view">
-      <div class="lb-hero">
-        <h2 class="title-with-icon" style="justify-content:center;">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="#fbbf24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0 0 11 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 0 0 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>
-          <span>Champions Leaderboard</span>
-        </h2>
-        <p>Live rankings of top TON earners, verified payouts & community inviters</p>
-
-        <div class="lb-tabs three-tabs">
-          <button type="button" id="tabLbTon" class="lb-tab-btn active" onclick="switchLeaderboardTab('ton')">Top TON</button>
-          <button type="button" id="tabLbPayouts" class="lb-tab-btn" onclick="switchLeaderboardTab('payouts')">Top Payouts</button>
-          <button type="button" id="tabLbRefer" class="lb-tab-btn" onclick="switchLeaderboardTab('refer')">Top Invites</button>
-        </div>
-      </div>
-
-      <div id="lbPodium" class="podium-wrap"></div>
-
-      <div id="myRankCard" class="my-rank-card">
-        <div>
-          <div style="font-size:11px; color:var(--text-muted);">Your Current Standing</div>
-          <div style="font-size:15px; font-weight:800;" id="myRankText">Rank: #--</div>
-        </div>
-        <div style="text-align:right;">
-          <div style="font-size:11px; color:var(--text-muted);" id="myScoreLabel">Total TON Earned</div>
-          <div style="font-size:15px; font-weight:800; color:#7dd3fc;" id="myScoreValue">0.0000 TON</div>
-        </div>
-      </div>
-
-      <div id="leaderboardList">
-        <div class="skeleton-list">
-          <div class="skeleton-row"></div>
-          <div class="skeleton-row"></div>
-          <div class="skeleton-row"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ==================== TAB 4: INVITE & EARN ==================== -->
-    <section id="view-refer" class="tab-view">
-      <div class="balance-card balance-card-emerald">
-        <div class="balance-label">Invite Friends & Earn Free Spins</div>
-        <div class="balance-amount" id="referBonusText">+3 Spins</div>
-        <div class="balance-sub">
-          <span>Bonus per valid friend invited</span>
-          <span>Total Invites: <strong id="referCount">0</strong></span>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-            <span>Your Personal Invite Link</span>
-          </span>
-        </div>
-        <p style="font-size:12px; color:var(--text-muted); line-height:1.5;">
-          Share your invite link below. Your friend must open the bot and press <strong>Start</strong> before launching the Mini App to verify your referral bonus.
-        </p>
-        <div class="ref-box" id="referLinkBox">Generating your invite link...</div>
-
-        <div class="grid-2" style="margin-bottom:0;">
-          <button type="button" class="btn btn-outline" onclick="copyReferLink()">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            <span>Copy Link</span>
-          </button>
-          <button type="button" class="btn btn-primary" onclick="shareReferLink()">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z"/></svg>
-            <span>Share</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-            <span>Referral Guidelines</span>
-          </span>
-        </div>
-        <ul style="font-size:12px; color:var(--text-muted); padding-left:18px; line-height:1.8;">
-          <li>Your friend must open the bot using your link and press <strong>Start</strong> first.</li>
-          <li>Self-referrals or fake accounts will result in permanent suspension.</li>
-          <li>Referral spin bonuses are credited instantly once verified.</li>
-        </ul>
-      </div>
-
-      <div id="invitedFriendsCard" class="card"></div>
-    </section>
-
-    <!-- ==================== TAB 5: WITHDRAW TON ==================== -->
-    <section id="view-withdraw" class="tab-view">
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="11" fill="#0ea5e9"/><path d="M7.6 8.3h8.8c.7 0 1.1.8.8 1.4l-4.5 7.7c-.3.5-1.1.5-1.4 0L6.8 9.7c-.3-.6.1-1.4.8-1.4zm3.7 1.8H8.9l2.4 4.2v-4.2zm1.4 0v4.2l2.4-4.2h-2.4z" fill="#fff"/></svg>
-            <span>Withdrawable TON Balance</span>
-          </span>
-          <span style="color:#7dd3fc; font-weight:700;"><span id="withdrawTon">0.0000</span> TON</span>
-        </div>
-        <div id="withdrawTonUsd" style="font-size:11.5px; color:#94a3b8; text-align:right; margin-top:-6px; margin-bottom:6px;"></div>
-        <div style="font-size:12px; color:var(--text-muted); display:flex; justify-content:space-between;">
-          <span id="minWithdrawText">Minimum Withdrawal: 0.0500 TON</span>
-          <span id="withdrawPercent">0%</span>
-        </div>
-        <div class="progress-wrap">
-          <div class="progress-bar" id="withdrawProgress"></div>
-        </div>
-      </div>
-
-      <div class="promote-cta-card">
-        <div class="promote-cta-left">
-          <div class="promote-cta-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
-          </div>
-          <div style="min-width:0;">
-            <div class="promote-cta-title">Advertiser Deposit & Campaigns</div>
-            <div class="promote-cta-sub">Deposit TON or use balance to promote tasks & websites</div>
-          </div>
-        </div>
-        <button type="button" class="btn btn-primary btn-sm" onclick="openPromoteHub('deposit')">Deposit</button>
-      </div>
-
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/><path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/><path d="M18 12a2 2 0 0 0 0 4h4v-4Z"/></svg>
-            <span>TON Wallet Setup</span>
-          </span>
-          <span class="wallet-badge" id="activeWalletTypeBadge">Not Set</span>
-        </div>
-
-        <div class="wallet-status-box">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <span style="font-size:11px; color:var(--text-muted);">Active Payout Address:</span>
-            <button type="button" class="copy-mini-btn" onclick="copyWalletAddress()">Copy</button>
-          </div>
-          <div id="activeWalletDisplay" style="font-size:12px; font-weight:600; word-break:break-all; color:#93c5fd;">
-            No TON wallet connected yet
-          </div>
-        </div>
-
-        <div style="margin-top:12px;">
-          <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px; text-align:center;">
-            Option 1: Connect directly via TON Connect
-          </div>
-          <div id="ton-connect-btn" class="ton-connect-wrap"></div>
-        </div>
-
-        <div class="divider-or"><span>OR</span></div>
-
-        <div>
-          <div style="font-size:12px; color:var(--text-muted); margin-bottom:6px;">
-            Option 2: Save TON Address Manually
-          </div>
-          <div style="display:flex; gap:8px;">
-            <input type="text" id="manualTonAddress" class="form-control" maxlength="64" autocomplete="off" spellcheck="false" placeholder="Enter UQ... or EQ... TON address" />
-            <button type="button" class="btn btn-outline btn-sm" onclick="saveManualTonAddress()">Save</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
-            <span>Request TON Withdrawal</span>
-          </span>
-        </div>
-        <form onsubmit="submitWithdraw(event)">
-          <div class="form-group">
-            <label>Amount in TON (Minimum <span id="minWithdrawInputLabel">0.05</span> TON)</label>
-            <div style="display:flex; gap:8px;">
-              <input type="number" id="withdrawAmount" class="form-control" inputmode="decimal" placeholder="0.0500" min="0.05" step="0.0001" required />
-              <button type="button" class="btn btn-outline btn-sm" onclick="fillMaxWithdraw()">MAX</button>
-            </div>
-          </div>
-
-          <button type="submit" id="withdrawSubmitBtn" class="btn btn-primary">Submit TON Withdrawal</button>
-        </form>
-      </div>
-
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-            <span>Your Withdrawal History</span>
-          </span>
-        </div>
-        <div id="withdrawHistoryList">
-          <div class="skeleton-list">
-            <div class="skeleton-row"></div>
-            <div class="skeleton-row"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="section-title">
-          <span class="title-with-icon">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-            <span>Verified Community Payouts</span>
-          </span>
-          <span style="font-size:11px; color:#34d399; font-weight:700;">Live Proof</span>
-        </div>
-        <div id="publicPayoutsList">
-          <div class="skeleton-list">
-            <div class="skeleton-row"></div>
-            <div class="skeleton-row"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-
+    <div id="task-list" class="card-stack"></div>
   </main>
 
-  <!-- Floating Glass Bottom Dock -->
+  <!-- Submit 2 Proofs Modal -->
+  <div id="task-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <span id="modal-platform-badge" class="badge-blue">Platform</span>
+          <h3 id="modal-title" style="font-size:15px; margin:6px 0 0;">Task Title</h3>
+        </div>
+        <button onclick="closeTaskModal()" class="modal-close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="proof-box" style="font-size:12px; color:#cbd5e1;">
+        <b style="color:#fff;">কাজের নিয়ম:</b>
+        <p id="modal-desc" style="margin:4px 0 0;"></p>
+      </div>
+
+      <a id="modal-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-block">
+        <i class="fa-solid fa-arrow-up-right-from-square"></i> কাজের লিংকে যান
+      </a>
+
+      <form onsubmit="submitProof(event)" class="form-stack" style="border-top:1px solid #334155; padding-top:12px;">
+        <input type="hidden" id="modal-task-id" />
+        <p style="font-size:11px; font-weight:700; color:#fbbf24; margin:0;"><i class="fa-solid fa-circle-exclamation"></i> ২টি প্রুফ জমা দেওয়া বাধ্যতামূলক:</p>
+
+        <div class="proof-box form-stack">
+          <p class="proof-text">১ম প্রুফ: <span id="modal-p1-label"></span></p>
+          <input type="text" id="proof1-text" required placeholder="১ম প্রুফ নোট / ইউজারনেম" class="form-control" />
+          <input type="file" id="proof1-image" accept="image/*" required style="font-size:11px; color:#94a3b8;" />
+        </div>
+
+        <div class="proof-box form-stack">
+          <p class="proof-text">২য় প্রুফ: <span id="modal-p2-label"></span></p>
+          <input type="text" id="proof2-text" required placeholder="২য় প্রুফ নোট / লিংক" class="form-control" />
+          <input type="file" id="proof2-image" accept="image/*" required style="font-size:11px; color:#94a3b8;" />
+        </div>
+
+        <button id="submit-proof-btn" type="submit" class="btn btn-green btn-block">
+          <i class="fa-solid fa-paper-plane"></i> ২টি প্রুফসহ কাজ বুঝিয়ে দিন
+        </button>
+      </form>
+    </div>
+  </div>
+
   <nav class="bottom-nav">
-    <button type="button" class="nav-item active" data-tab="home" onclick="switchTab('home')">
-      <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
-      <span>Home</span>
-    </button>
-    <button type="button" class="nav-item" data-tab="spin" onclick="switchTab('spin')">
-      <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10.011 10.011 0 0 0 12 2zm0 18a8 8 0 0 1-7.45-5.06L12 12V4a8 8 0 0 1 0 16zm0-9.5A1.5 1.5 0 1 0 13.5 12 1.5 1.5 0 0 0 12 10.5z"/></svg>
-      <span>Spin</span>
-    </button>
-    <button type="button" class="nav-item" data-tab="ranks" onclick="switchTab('ranks')">
-      <svg viewBox="0 0 24 24"><path d="M19 5h-2V3H7v2H5c-1.1 0-2 .9-2 2v1c0 2.55 1.92 4.63 4.39 4.94A5.01 5.01 0 0 0 11 15.9V19H7v2h10v-2h-4v-3.1a5.01 5.01 0 0 0 3.61-2.96C19.08 12.63 21 10.55 21 8V7c0-1.1-.9-2-2-2zM5 8V7h2v3.82C5.84 10.4 5 9.3 5 8zm14 0c0 1.3-.84 2.4-2 2.82V7h2v1z"/></svg>
-      <span>Ranks</span>
-    </button>
-    <button type="button" class="nav-item" data-tab="refer" onclick="switchTab('refer')">
-      <svg viewBox="0 0 24 24"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z"/></svg>
-      <span>Invite</span>
-    </button>
-    <button type="button" class="nav-item" data-tab="withdraw" onclick="switchTab('withdraw')">
-      <svg viewBox="0 0 24 24"><path d="M21 18v1c0 1.1-.9 2-2 2H5c-1.11 0-2-.9-2-2V5c0-1.1.89-2 2-2h14c1.1 0 2 .9 2 2v1h-9c-1.11 0-2 .9-2 2v8c0 1.1.89 2 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg>
-      <span>Withdraw</span>
-    </button>
+    <a href="index.html" class="nav-link active"><i class="fa-solid fa-list-check"></i><span>কাজ করুন</span></a>
+    <a href="promote.html" class="nav-link"><i class="fa-solid fa-bullhorn"></i><span>প্রোমোট</span></a>
+    <a href="verify.html" class="nav-link"><i class="fa-solid fa-clipboard-check"></i><span>প্রুফ যাচাই</span></a>
+    <a href="wallet.html" class="nav-link"><i class="fa-solid fa-shield-halved"></i><span>প্রোফাইল ও ওয়ালেট</span></a>
   </nav>
 
-  <script src="app.js?v=6.2"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="firebase-core.js?v=4"></script>
+  <script>
+    const { db, platformMeta, esc, showToast, compressImage, initAppCore } = window.AppCore;
+    let ctx = null, allTasks = {}, allSubmissions = {}, currentFilter = "all";
+
+    initAppCore((appCtx) => {
+      ctx = appCtx;
+      db.ref("tasks").on("value", (s) => { allTasks = s.val() || {}; renderTasks(); });
+      db.ref("submissions").on("value", (s) => { allSubmissions = s.val() || {}; renderTasks(); });
+    });
+
+    function filterTasks(cat, btn) {
+      currentFilter = cat;
+      document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderTasks();
+    }
+
+    function renderTasks() {
+      if (!ctx) return;
+      const container = document.getElementById("task-list");
+      const list = Object.values(allTasks).filter(t => {
+        const alreadyDone = !!allSubmissions[t.id + "__" + ctx.currentUserId];
+        return t.status === "active" && t.doneQty < t.totalQty && t.ownerId !== ctx.currentUserId && !alreadyDone && (currentFilter === "all" || t.platform === currentFilter);
+      }).sort((a, b) => b.createdAt - a.createdAt);
+
+      document.getElementById("total-tasks-badge").innerText = list.length + " টি কাজ";
+      if (list.length === 0) {
+        container.innerHTML = `<div class="empty-box">বর্তমানে কোনো কাজ বাকি নেই। প্রোমোট পেজ থেকে নিজেও কাজ পোস্ট করতে পারেন!</div>`;
+        return;
+      }
+
+      container.innerHTML = list.map(t => {
+        const meta = platformMeta[t.platform] || platformMeta.website;
+        const pct = Math.round((t.doneQty / t.totalQty) * 100);
+        return `
+          <div class="card">
+            <div class="task-top">
+              <div class="task-left">
+                <div class="task-icon"><i class="${meta.icon}"></i></div>
+                <div>
+                  <span class="task-plat">${meta.name} • ২টি প্রুফ</span>
+                  <h3 class="task-title">${esc(t.title)}</h3>
+                </div>
+              </div>
+              <span class="reward-pill">+৳${t.reward}</span>
+            </div>
+            <div class="task-bottom">
+              <div class="progress-wrap">
+                <div class="progress-meta"><span>অবশিষ্ট: ${t.totalQty - t.doneQty}/${t.totalQty}</span><span>${pct}%</span></div>
+                <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+              </div>
+              <button onclick="openTaskModal('${esc(t.id)}')" class="btn btn-blue btn-sm">কাজ করুন</button>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function openTaskModal(taskId) {
+      const t = allTasks[taskId];
+      if (!t) return;
+      document.getElementById("modal-task-id").value = t.id;
+      document.getElementById("modal-platform-badge").innerText = (platformMeta[t.platform] || platformMeta.website).name;
+      document.getElementById("modal-title").innerText = t.title;
+      document.getElementById("modal-desc").innerText = t.desc;
+      document.getElementById("modal-link").href = t.link;
+      document.getElementById("modal-p1-label").innerText = t.proof1Label || "১ম স্ক্রিনশট";
+      document.getElementById("modal-p2-label").innerText = t.proof2Label || "২য় স্ক্রিনশট";
+      document.getElementById("task-modal").classList.remove("hidden");
+    }
+
+    function closeTaskModal() {
+      document.getElementById("task-modal").classList.add("hidden");
+    }
+
+    async function submitProof(e) {
+      e.preventDefault();
+      const taskId = document.getElementById("modal-task-id").value;
+      const t = allTasks[taskId];
+      if (!t) return;
+
+      const f1 = document.getElementById("proof1-image").files[0];
+      const f2 = document.getElementById("proof2-image").files[0];
+      if (!f1 || !f2) return showToast("অবশ্যই ২টি স্ক্রিনশট আপলোড করতে হবে!", "warning");
+
+      const btn = document.getElementById("submit-proof-btn");
+      btn.disabled = true; btn.innerText = "প্রুফ আপলোড হচ্ছে...";
+
+      try {
+        const subKey = taskId + "__" + ctx.currentUserId;
+        const exist = await db.ref("submissions/" + subKey).once("value");
+        if (exist.exists()) {
+          showToast("আপনি আগেই এই কাজটি জমা দিয়েছেন!", "warning");
+          return closeTaskModal();
+        }
+
+        const [img1, img2] = await Promise.all([compressImage(f1), compressImage(f2)]);
+        const tx = await db.ref("tasks/" + taskId + "/doneQty").transaction((curr) => {
+          if (curr === null) return 1;
+          if (curr >= t.totalQty) return;
+          return curr + 1;
+        });
+
+        if (!tx.committed) {
+          showToast("দুঃখিত, স্লট পূর্ণ হয়ে গেছে!", "error");
+          return closeTaskModal();
+        }
+
+        await db.ref("submissions/" + subKey).set({
+          id: subKey, taskId, taskTitle: t.title, taskOwnerId: t.ownerId,
+          workerId: ctx.currentUserId, workerName: ctx.currentUserName, reward: t.reward,
+          proof1Text: document.getElementById("proof1-text").value.trim(), proof1Img: img1,
+          proof2Text: document.getElementById("proof2-text").value.trim(), proof2Img: img2,
+          status: "pending", submittedAt: Date.now()
+        });
+
+        e.target.reset();
+        closeTaskModal();
+        showToast("২টি প্রুফসহ কাজ সফলভাবে জমা হয়েছে!", "success");
+      } catch (err) {
+        showToast("সমস্যা হয়েছে: " + err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `<i class="fa-solid fa-paper-plane"></i> ২টি প্রুফসহ কাজ বুঝিয়ে দিন`;
+      }
+    }
+  </script>
 </body>
 </html>

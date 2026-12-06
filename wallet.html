@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>প্রোফাইল ও ওয়ালেট - TaskEarn</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link rel="stylesheet" href="style.css?v=4" />
+</head>
+<body>
+
+  <div id="loader" class="loader-overlay">
+    <div class="spinner"></div>
+    <p style="font-size:12px; color:#cbd5e1;">প্রোফাইল লোড হচ্ছে...</p>
+  </div>
+
+  <header class="app-header">
+    <div class="user-row">
+      <div id="user-avatar" class="avatar">U</div>
+      <div>
+        <h1 class="user-name"><span id="user-name">...</span> <i class="fa-solid fa-shield-halved text-green"></i></h1>
+        <p class="user-id">TG ID: <span id="user-id">...</span></p>
+      </div>
+    </div>
+    <div class="bal-group">
+      <div class="bal-pill"><span class="bal-label">ইনকাম</span><span class="bal-val-green">৳<span id="earn-balance">0.00</span></span></div>
+      <div class="bal-pill"><span class="bal-label">অ্যাড</span><span class="bal-val-amber">৳<span id="ad-balance">0.00</span></span></div>
+    </div>
+  </header>
+
+  <main class="page-wrap">
+    <!-- Secure Profile -->
+    <div class="card form-stack" style="border-color:rgba(16,185,129,0.35);">
+      <div class="section-head">
+        <div class="user-row">
+          <i class="fa-solid fa-user-shield text-green" style="font-size:24px;"></i>
+          <div>
+            <h3 style="font-size:14px; margin:0;">সিকিউর প্রোফাইল</h3>
+            <p style="font-size:10px; color:#94a3b8; margin:2px 0 0;">Auth UID: <span id="sec-uid" class="text-green">...</span></p>
+          </div>
+        </div>
+        <span class="badge-blue" style="color:#34d399; background:rgba(16,185,129,0.18);">১০০% সুরক্ষিত</span>
+      </div>
+      <div class="grid-3">
+        <div class="stat-box"><span class="bal-label">সফল কাজ</span><b id="stat-approved" class="text-green">0</b></div>
+        <div class="stat-box"><span class="bal-label">রিজেক্টেড</span><b id="stat-rejected" class="text-red">0</b></div>
+        <div class="stat-box"><span class="bal-label">সাফল্যের হার</span><b id="stat-rate" class="text-blue">100%</b></div>
+      </div>
+    </div>
+
+    <!-- Wallet -->
+    <div class="wallet-hero">
+      <div class="section-head">
+        <div><span style="font-size:11px; color:#bfdbfe;">উত্তোলনযোগ্য ইনকাম</span><h2 style="font-size:24px; margin:2px 0 0;">৳<span id="wallet-earn-bal">0.00</span></h2></div>
+        <div style="text-align:right;"><span style="font-size:11px; color:#fde68a;">অ্যাড ব্যালেন্স</span><h2 class="text-amber" style="font-size:20px; margin:2px 0 0;">৳<span id="wallet-ad-bal">0.00</span></h2></div>
+      </div>
+      <div class="grid-2">
+        <button onclick="openWalletModal('withdraw')" class="btn btn-green">উইথড্র (Min ৳<span class="min-wd-label">100</span>)</button>
+        <button onclick="openWalletModal('deposit')" class="btn btn-amber">ডিপোজিট (Min ৳<span class="min-dep-label">50</span>)</button>
+      </div>
+      <button onclick="openTransferModal()" class="btn btn-ghost btn-block"><i class="fa-solid fa-right-left"></i> ইনকাম থেকে অ্যাড ব্যালেন্সে ট্রান্সফার করুন</button>
+    </div>
+
+    <!-- Admin Panel -->
+    <div id="admin-panel" class="card admin-box form-stack hidden">
+      <div class="section-head">
+        <h3 class="text-amber" style="font-size:14px; margin:0;"><i class="fa-solid fa-crown"></i> অ্যাডমিন কন্ট্রোল প্যানেল</h3>
+        <span class="badge-blue">Live</span>
+      </div>
+      <p id="admin-id-warning" class="warn-banner hidden">সতর্কতা: পাবলিক করার আগে <b>firebase-core.js</b>-এ আপনার আসল টেলিগ্রাম আইডি বসান!</p>
+
+      <form onsubmit="saveAdminSettings(event)" class="grid-2">
+        <div><label class="form-label">মিনিমাম ডিপোজিট (৳)</label><input type="number" id="adm-min-dep" required class="form-control" /></div>
+        <div><label class="form-label">মিনিমাম উইথড্র (৳)</label><input type="number" id="adm-min-wd" required class="form-control" /></div>
+        <div><label class="form-label">মিনিমাম কাজের রেট (৳)</label><input type="number" step="0.5" id="adm-min-rate" required class="form-control" /></div>
+        <div><label class="form-label">সার্ভিস ফি (%)</label><input type="number" id="adm-fee" required class="form-control" /></div>
+        <div><label class="form-label">বিকাশ নম্বর</label><input type="text" id="adm-bkash" required class="form-control" /></div>
+        <div><label class="form-label">নগদ নম্বর</label><input type="text" id="adm-nagad" required class="form-control" /></div>
+        <button type="submit" class="btn btn-amber" style="grid-column:span 2;">লিমিট ও সেটিংস আপডেট করুন</button>
+      </form>
+
+      <div>
+        <h4 style="font-size:12px; margin:4px 0 8px;">পেন্ডিং ডিপোজিট / উইথড্র রিকোয়েস্ট</h4>
+        <div id="admin-wallet-requests" class="card-stack"></div>
+      </div>
+    </div>
+
+    <div>
+      <h3 style="font-size:14px; margin:0 0 10px;">আমার লেনদেনের ইতিহাস</h3>
+      <div id="my-wallet-history" class="card-stack"></div>
+    </div>
+  </main>
+
+  <!-- Wallet Modal -->
+  <div id="wallet-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 id="wallet-modal-title" style="font-size:15px; margin:0;">লেনদেন</h3>
+        <button onclick="closeWalletModal()" class="modal-close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div id="deposit-info-box" class="warn-banner hidden">
+        <b>Send Money করুন:</b><br/>
+        বিকাশ: <b id="dep-bkash-num" style="color:#fff;">...</b> | নগদ: <b id="dep-nagad-num" style="color:#fff;">...</b>
+      </div>
+      <form onsubmit="processWalletAction(event)" class="form-stack">
+        <input type="hidden" id="wallet-action-type" />
+        <select id="wallet-method" class="form-control">
+          <option value="bKash">বিকাশ (bKash)</option>
+          <option value="Nagad">নগদ (Nagad)</option>
+          <option value="TON/USDT">TON / USDT</option>
+        </select>
+        <input type="text" id="wallet-account" required placeholder="আপনার নম্বর / ওয়ালেট" class="form-control" />
+        <div id="trx-field-box" class="hidden"><input type="text" id="wallet-trx" placeholder="TrxID দিন" class="form-control" /></div>
+        <div>
+          <label class="form-label">পরিমাণ (সর্বনিম্ন <b id="wallet-min-hint" class="text-amber">৳50</b>)</label>
+          <input type="number" id="wallet-amount" required class="form-control" />
+        </div>
+        <button type="submit" class="btn btn-blue btn-block">সাবমিট করুন</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Transfer Modal -->
+  <div id="transfer-modal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3 style="font-size:15px; margin:0;">ব্যালেন্স ট্রান্সফার</h3>
+        <button onclick="closeTransferModal()" class="modal-close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <form onsubmit="processTransfer(event)" class="form-stack">
+        <div>
+          <label class="form-label">কত টাকা অ্যাড ব্যালেন্সে নেবেন? (৳)</label>
+          <input type="number" id="transfer-amount" min="1" step="0.5" required placeholder="যেমন: 50" class="form-control" />
+        </div>
+        <button type="submit" class="btn btn-green btn-block">ট্রান্সফার নিশ্চিত করুন</button>
+      </form>
+    </div>
+  </div>
+
+  <nav class="bottom-nav">
+    <a href="index.html" class="nav-link"><i class="fa-solid fa-list-check"></i><span>কাজ করুন</span></a>
+    <a href="promote.html" class="nav-link"><i class="fa-solid fa-bullhorn"></i><span>প্রোমোট</span></a>
+    <a href="verify.html" class="nav-link"><i class="fa-solid fa-clipboard-check"></i><span>প্রুফ যাচাই</span></a>
+    <a href="wallet.html" class="nav-link active"><i class="fa-solid fa-shield-halved"></i><span>প্রোফাইল ও ওয়ালেট</span></a>
+  </nav>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="firebase-core.js?v=4"></script>
+  <script>
+    const { db, esc, showToast, initAppCore } = window.AppCore;
+    let ctx = null, allWalletRequests = {};
+    let settings = { minDeposit: 50, minWithdraw: 100, minTaskRate: 1, serviceFeePercent: 5, bkashNumber: "", nagadNumber: "" };
+
+    window.onUserDataUpdate = (u) => {
+      document.getElementById("wallet-earn-bal").innerText = Number(u.earnBalance || 0).toFixed(2);
+      document.getElementById("wallet-ad-bal").innerText = Number(u.adBalance || 0).toFixed(2);
+      const app = u.totalApproved || 0, rej = u.totalRejected || 0, tot = app + rej;
+      document.getElementById("stat-approved").innerText = app;
+      document.getElementById("stat-rejected").innerText = rej;
+      document.getElementById("stat-rate").innerText = (tot === 0 ? 100 : Math.round((app / tot) * 100)) + "%";
+    };
+
+    window.onSettingsUpdate = (s) => {
+      settings = s;
+      document.querySelectorAll(".min-dep-label").forEach(el => el.innerText = s.minDeposit);
+      document.querySelectorAll(".min-wd-label").forEach(el => el.innerText = s.minWithdraw);
+      document.getElementById("dep-bkash-num").innerText = s.bkashNumber;
+      document.getElementById("dep-nagad-num").innerText = s.nagadNumber;
+      if (ctx && ctx.isAdmin) {
+        document.getElementById("adm-min-dep").value = s.minDeposit;
+        document.getElementById("adm-min-wd").value = s.minWithdraw;
+        document.getElementById("adm-min-rate").value = s.minTaskRate;
+        document.getElementById("adm-fee").value = s.serviceFeePercent;
+        document.getElementById("adm-bkash").value = s.bkashNumber;
+        document.getElementById("adm-nagad").value = s.nagadNumber;
+      }
+    };
+
+    initAppCore((appCtx) => {
+      ctx = appCtx;
+      document.getElementById("sec-uid").innerText = ctx.fbUser.uid.slice(0, 12) + "...";
+      if (ctx.isAdmin) {
+        document.getElementById("admin-panel").classList.remove("hidden");
+        if (ctx.isDefaultAdmin) document.getElementById("admin-id-warning").classList.remove("hidden");
+      }
+      window.onUserDataUpdate(ctx.getUserData());
+      window.onSettingsUpdate(ctx.getSettings());
+      db.ref("walletRequests").on("value", (s) => {
+        allWalletRequests = s.val() || {};
+        renderWalletHistory();
+        if (ctx.isAdmin) renderAdminWalletRequests();
+      });
+    });
+
+    function openWalletModal(type) {
+      const isDep = type === "deposit";
+      document.getElementById("wallet-action-type").value = type;
+      document.getElementById("wallet-modal-title").innerText = isDep ? "অ্যাড ব্যালেন্স ডিপোজিট" : "ইনকাম উইথড্র";
+      document.getElementById("deposit-info-box").classList.toggle("hidden", !isDep);
+      document.getElementById("trx-field-box").classList.toggle("hidden", !isDep);
+      document.getElementById("wallet-trx").required = isDep;
+      const minVal = isDep ? settings.minDeposit : settings.minWithdraw;
+      document.getElementById("wallet-min-hint").innerText = "৳" + minVal;
+      document.getElementById("wallet-amount").min = minVal;
+      document.getElementById("wallet-amount").value = minVal;
+      document.getElementById("wallet-modal").classList.remove("hidden");
+    }
+
+    function closeWalletModal() { document.getElementById("wallet-modal").classList.add("hidden"); }
+
+    async function processWalletAction(e) {
+      e.preventDefault();
+      const type = document.getElementById("wallet-action-type").value;
+      const amount = Number(document.getElementById("wallet-amount").value);
+      const minAllowed = type === "deposit" ? settings.minDeposit : settings.minWithdraw;
+      if (amount < minAllowed) return showToast("সর্বনিম্ন পরিমাণ ৳" + minAllowed, "warning");
+
+      if (type === "withdraw") {
+        const balSnap = await db.ref("users/" + ctx.currentUserId + "/earnBalance").once("value");
+        if ((balSnap.val() || 0) < amount) return showToast("পর্যাপ্ত ইনকাম ব্যালেন্স নেই!", "error");
+        const tx = await db.ref("users/" + ctx.currentUserId + "/earnBalance").transaction(b => (b === null || b < amount) ? undefined : Number((b - amount).toFixed(2)));
+        if (!tx.committed) return showToast("পর্যাপ্ত ইনকাম ব্যালেন্স নেই!", "error");
+      }
+
+      const reqId = "req_" + Date.now();
+      await db.ref("walletRequests/" + reqId).set({
+        id: reqId, userId: ctx.currentUserId, userName: ctx.currentUserName, type,
+        method: document.getElementById("wallet-method").value,
+        account: document.getElementById("wallet-account").value.trim(),
+        trxId: document.getElementById("wallet-trx").value.trim() || "",
+        amount, status: "pending", createdAt: Date.now()
+      });
+      e.target.reset();
+      closeWalletModal();
+      showToast("রিকোয়েস্ট সফলভাবে পাঠানো হয়েছে!", "success");
+    }
+
+    function openTransferModal() { document.getElementById("transfer-modal").classList.remove("hidden"); }
+    function closeTransferModal() { document.getElementById("transfer-modal").classList.add("hidden"); }
+
+    async function processTransfer(e) {
+      e.preventDefault();
+      const amount = Number(document.getElementById("transfer-amount").value);
+      if (!amount || amount <= 0) return;
+      const balSnap = await db.ref("users/" + ctx.currentUserId + "/earnBalance").once("value");
+      if ((balSnap.val() || 0) < amount) return showToast("পর্যাপ্ত ইনকাম ব্যালেন্স নেই!", "error");
+
+      await db.ref("users/" + ctx.currentUserId).transaction(u => {
+        if (!u || (u.earnBalance || 0) < amount) return;
+        u.earnBalance = Number((u.earnBalance - amount).toFixed(2));
+        u.adBalance = Number(((u.adBalance || 0) + amount).toFixed(2));
+        return u;
+      });
+      e.target.reset();
+      closeTransferModal();
+      showToast("৳" + amount + " অ্যাড ব্যালেন্সে ট্রান্সফার হয়েছে!", "success");
+    }
+
+    function renderWalletHistory() {
+      const list = Object.values(allWalletRequests).filter(r => r.userId === ctx.currentUserId).sort((a, b) => b.createdAt - a.createdAt);
+      document.getElementById("my-wallet-history").innerHTML = list.length === 0
+        ? `<div class="empty-box">কোনো লেনদেন নেই।</div>`
+        : list.map(r => `
+          <div class="card" style="display:flex; justify-content:space-between; align-items:center; padding:12px;">
+            <div>
+              <b style="font-size:12px;">${r.type === "deposit" ? "ডিপোজিট" : "উইথড্র"} (${esc(r.method)})</b>
+              <p style="font-size:10px; color:#94a3b8; margin:2px 0 0;">${esc(r.account)} ${r.trxId ? "• Trx: " + esc(r.trxId) : ""}</p>
+            </div>
+            <div style="text-align:right;">
+              <b class="${r.type === 'deposit' ? 'text-green' : 'text-amber'}" style="font-size:12px;">৳${r.amount}</b><br/>
+              <span style="font-size:10px; font-weight:700; color:${r.status === 'approved' ? '#34d399' : r.status === 'rejected' ? '#f87171' : '#fbbf24'}">${r.status.toUpperCase()}</span>
+            </div>
+          </div>`).join("");
+    }
+
+    async function saveAdminSettings(e) {
+      e.preventDefault();
+      await db.ref("settings").update({
+        minDeposit: Number(document.getElementById("adm-min-dep").value),
+        minWithdraw: Number(document.getElementById("adm-min-wd").value),
+        minTaskRate: Number(document.getElementById("adm-min-rate").value),
+        serviceFeePercent: Number(document.getElementById("adm-fee").value),
+        bkashNumber: document.getElementById("adm-bkash").value.trim(),
+        nagadNumber: document.getElementById("adm-nagad").value.trim()
+      });
+      showToast("সব লিমিট ও সেটিংস আপডেট হয়েছে!", "success");
+    }
+
+    function renderAdminWalletRequests() {
+      const list = Object.values(allWalletRequests).filter(r => r.status === "pending").sort((a, b) => b.createdAt - a.createdAt);
+      document.getElementById("admin-wallet-requests").innerHTML = list.length === 0
+        ? `<p class="text-muted" style="font-size:11px;">পেন্ডিং রিকোয়েস্ট নেই।</p>`
+        : list.map(r => `
+          <div class="proof-box form-stack">
+            <div class="section-head"><b style="font-size:12px;">${esc(r.userName)} • ${r.type.toUpperCase()}</b><b class="text-amber">৳${r.amount}</b></div>
+            <p style="font-size:11px; color:#cbd5e1; margin:0;">${esc(r.method)}: ${esc(r.account)} ${r.trxId ? "| Trx: " + esc(r.trxId) : ""}</p>
+            <div class="grid-2">
+              <button onclick="adminReviewWallet('${esc(r.id)}', 'approved')" class="btn btn-green btn-sm">Approve</button>
+              <button onclick="adminReviewWallet('${esc(r.id)}', 'rejected')" class="btn btn-red btn-sm">Reject</button>
+            </div>
+          </div>`).join("");
+    }
+
+    async function adminReviewWallet(reqId, decision) {
+      const r = allWalletRequests[reqId];
+      if (!r || r.status !== "pending") return;
+      await db.ref("walletRequests/" + reqId).update({ status: decision });
+      if (r.type === "deposit" && decision === "approved") {
+        await db.ref("users/" + r.userId + "/adBalance").transaction(b => Number(((b || 0) + r.amount).toFixed(2)));
+        showToast("ডিপোজিট অ্যাপ্রুভ হয়েছে!", "success");
+      } else if (r.type === "withdraw" && decision === "rejected") {
+        await db.ref("users/" + r.userId + "/earnBalance").transaction(b => Number(((b || 0) + r.amount).toFixed(2)));
+        showToast("উইথড্র রিজেক্ট ও রিফান্ড হয়েছে।", "warning");
+      }
+    }
+  </script>
+</body>
+</html>

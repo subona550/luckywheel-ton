@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>প্রুফ যাচাই - TaskEarn</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link rel="stylesheet" href="style.css?v=4" />
+</head>
+<body>
+
+  <div id="loader" class="loader-overlay">
+    <div class="spinner"></div>
+    <p style="font-size:12px; color:#cbd5e1;">প্রুফ লোড হচ্ছে...</p>
+  </div>
+
+  <header class="app-header">
+    <div class="user-row">
+      <div id="user-avatar" class="avatar">U</div>
+      <div>
+        <h1 class="user-name"><span id="user-name">...</span> <i class="fa-solid fa-shield-halved text-green"></i></h1>
+        <p class="user-id">TG ID: <span id="user-id">...</span></p>
+      </div>
+    </div>
+    <div class="bal-group">
+      <div class="bal-pill"><span class="bal-label">ইনকাম</span><span class="bal-val-green">৳<span id="earn-balance">0.00</span></span></div>
+      <div class="bal-pill"><span class="bal-label">অ্যাড</span><span class="bal-val-amber">৳<span id="ad-balance">0.00</span></span></div>
+    </div>
+  </header>
+
+  <main class="page-wrap">
+    <div class="tab-bar">
+      <button onclick="switchVerifyTab('incoming')" id="tab-incoming" class="tab-btn active">কাজ বুঝে নিন (যাচাই)</button>
+      <button onclick="switchVerifyTab('mywork')" id="tab-mywork" class="tab-btn">আমার জমা কাজ</button>
+    </div>
+
+    <div id="verify-incoming-list" class="card-stack"></div>
+    <div id="verify-mywork-list" class="card-stack hidden"></div>
+  </main>
+
+  <div id="zoom-modal" onclick="this.classList.add('hidden')" class="modal-backdrop hidden" style="flex-direction:column;">
+    <img id="zoom-img" src="" style="max-width:100%; max-height:80vh; border-radius:12px; border:1px solid #334155;" />
+    <p style="font-size:12px; color:#94a3b8; margin-top:8px;">বন্ধ করতে স্ক্রিনে ট্যাপ করুন</p>
+  </div>
+
+  <nav class="bottom-nav">
+    <a href="index.html" class="nav-link"><i class="fa-solid fa-list-check"></i><span>কাজ করুন</span></a>
+    <a href="promote.html" class="nav-link"><i class="fa-solid fa-bullhorn"></i><span>প্রোমোট</span></a>
+    <a href="verify.html" class="nav-link active"><i class="fa-solid fa-clipboard-check"></i><span>প্রুফ যাচাই</span></a>
+    <a href="wallet.html" class="nav-link"><i class="fa-solid fa-shield-halved"></i><span>প্রোফাইল ও ওয়ালেট</span></a>
+  </nav>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <script src="firebase-core.js?v=4"></script>
+  <script>
+    const { db, esc, showToast, initAppCore } = window.AppCore;
+    let ctx = null, allSubmissions = {};
+
+    initAppCore((appCtx) => {
+      ctx = appCtx;
+      db.ref("submissions").on("value", (s) => { allSubmissions = s.val() || {}; renderVerifyLists(); });
+    });
+
+    function switchVerifyTab(tab) {
+      document.getElementById("tab-incoming").classList.toggle("active", tab === "incoming");
+      document.getElementById("tab-mywork").classList.toggle("active", tab === "mywork");
+      document.getElementById("verify-incoming-list").classList.toggle("hidden", tab !== "incoming");
+      document.getElementById("verify-mywork-list").classList.toggle("hidden", tab !== "mywork");
+    }
+
+    function zoomProof(subId, num) {
+      const s = allSubmissions[subId];
+      if (!s) return;
+      document.getElementById("zoom-img").src = num === 1 ? s.proof1Img : s.proof2Img;
+      document.getElementById("zoom-modal").classList.remove("hidden");
+    }
+
+    function renderVerifyLists() {
+      if (!ctx) return;
+      const subs = Object.values(allSubmissions).sort((a, b) => b.submittedAt - a.submittedAt);
+      const incoming = subs.filter(s => s.taskOwnerId === ctx.currentUserId);
+      const myWork = subs.filter(s => s.workerId === ctx.currentUserId);
+
+      document.getElementById("verify-incoming-list").innerHTML = incoming.length === 0
+        ? `<div class="empty-box">আপনার কাজের কোনো প্রুফ এখনো আসেনি।</div>`
+        : incoming.map(s => `
+          <div class="card form-stack">
+            <div class="modal-head">
+              <div>
+                <p style="font-size:11px; color:#94a3b8; margin:0;">কর্মী: <b style="color:#fff;">${esc(s.workerName)}</b></p>
+                <h4 style="font-size:13px; margin:3px 0 0;">${esc(s.taskTitle)}</h4>
+              </div>
+              <span class="badge-blue" style="color:${s.status === 'approved' ? '#34d399' : s.status === 'rejected' ? '#f87171' : '#fbbf24'}">${s.status.toUpperCase()}</span>
+            </div>
+            <div class="grid-2">
+              <div class="proof-box">
+                <p class="proof-text">প্রুফ ১: ${esc(s.proof1Text)}</p>
+                <img src="${s.proof1Img}" onclick="zoomProof('${esc(s.id)}', 1)" class="proof-img" />
+              </div>
+              <div class="proof-box">
+                <p class="proof-text">প্রুফ ২: ${esc(s.proof2Text)}</p>
+                <img src="${s.proof2Img}" onclick="zoomProof('${esc(s.id)}', 2)" class="proof-img" />
+              </div>
+            </div>
+            ${s.status === "pending" ? `
+              <div class="grid-2">
+                <button onclick="reviewSubmission('${esc(s.id)}', 'approved')" class="btn btn-green"><i class="fa-solid fa-check"></i> অ্যাপ্রুভ (৳${s.reward})</button>
+                <button onclick="reviewSubmission('${esc(s.id)}', 'rejected')" class="btn btn-red"><i class="fa-solid fa-xmark"></i> রিজেক্ট</button>
+              </div>` : ""}
+          </div>`).join("");
+
+      document.getElementById("verify-mywork-list").innerHTML = myWork.length === 0
+        ? `<div class="empty-box">আপনি এখনো কোনো কাজ জমা দেননি।</div>`
+        : myWork.map(s => `
+          <div class="card" style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:12px;">
+            <div style="min-width:0;">
+              <h4 style="font-size:13px; margin:0 0 3px;">${esc(s.taskTitle)}</h4>
+              <p style="font-size:10px; color:#94a3b8; margin:0;">প্রুফ ১: ${esc(s.proof1Text)} | প্রুফ ২: ${esc(s.proof2Text)}</p>
+            </div>
+            <div style="text-align:right; flex-shrink:0;">
+              <b class="text-green" style="font-size:12px;">৳${s.reward}</b><br/>
+              <span style="font-size:10px; font-weight:700; color:${s.status === 'approved' ? '#34d399' : s.status === 'rejected' ? '#f87171' : '#fbbf24'}">${s.status.toUpperCase()}</span>
+            </div>
+          </div>`).join("");
+    }
+
+    async function reviewSubmission(subId, decision) {
+      const s = allSubmissions[subId];
+      if (!s || s.status !== "pending") return;
+      await db.ref("submissions/" + subId).update({ status: decision });
+      if (decision === "approved") {
+        await db.ref("users/" + s.workerId).transaction((u) => {
+          if (!u) return u;
+          u.earnBalance = Number(((u.earnBalance || 0) + s.reward).toFixed(2));
+          u.totalApproved = (u.totalApproved || 0) + 1;
+          return u;
+        });
+        showToast("কাজ অ্যাপ্রুভ হয়েছে ও পেমেন্ট দেওয়া হয়েছে!", "success");
+      } else {
+        await db.ref("tasks/" + s.taskId + "/doneQty").transaction(q => (q && q > 0 ? q - 1 : 0));
+        await db.ref("users/" + s.workerId + "/totalRejected").transaction(r => (r || 0) + 1);
+        showToast("কাজ রিজেক্ট হয়েছে ও স্লট খালি হয়েছে।", "warning");
+      }
+    }
+  </script>
+</body>
+</html>
