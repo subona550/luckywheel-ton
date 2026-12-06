@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>প্রোফাইল - সোশাল ও ওয়েব টাস্ক</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-page="profile">
+  <div id="toast" class="toast"></div>
+
+  <!-- প্রুফ স্ক্রিনশট জুম করে দেখার মোডাল (অ্যাডমিন রিভিউর জন্য) -->
+  <div id="img-modal" class="img-modal" onclick="this.style.display='none'">
+    <img id="img-modal-src" src="" alt="Proof">
+  </div>
+
+  <!-- কাস্টম কনফার্মেশন মোডাল -->
+  <div id="confirm-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-title" id="confirm-title">নিশ্চিত করুন</div>
+      <div class="modal-text" id="confirm-message"></div>
+      <div class="two-col">
+        <button type="button" class="btn btn-outline btn-sm" id="confirm-cancel">বাতিল</button>
+        <button type="button" class="btn btn-danger btn-sm" id="confirm-ok">নিশ্চিত</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    <!-- নিউজ টিকার -->
+    <div class="news-ticker">
+      <span class="ticker-badge">📢 নোটিশ</span>
+      <div class="ticker-track">
+        <div class="ticker-text js-news-ticker">ডিপোজিট ও উইথড্র রিকোয়েস্ট পাঠানোর আগে সঠিক নম্বর ও পরিমাণ যাচাই করে নিন।</div>
+      </div>
+    </div>
+
+    <header class="topbar">
+      <div class="topbar-title">👤 প্রোফাইল ও ওয়ালেট</div>
+      <div class="balance-pill js-balance">৳ 0.00</div>
+    </header>
+
+    <section class="card hero-card">
+      <div class="user-hero">
+        <div class="avatar" id="profile-avatar">U</div>
+        <div>
+          <div class="user-name" id="profile-name">User</div>
+          <div class="user-sub" id="profile-id">ID: ...</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">
+        <span>🤝 রেফার কমিশন</span>
+        <span class="badge badge-telegram" id="commission-rate-badge">10% কমিশন</span>
+      </div>
+      <p class="small-desc">
+        সাইন-আপ বোনাস নেই। আপনার লিংক দিয়ে কেউ কাজ সম্পন্ন করলেই আপনি সাথে সাথে আয়ের <strong id="commission-text">10%</strong> কমিশন পাবেন!
+      </p>
+      <div class="form-group" style="margin-top:8px;">
+        <input type="text" id="referral-link" class="form-control" readonly>
+      </div>
+      <button type="button" class="btn btn-outline" id="copy-ref-btn">📋 রেফার লিংক কপি করুন</button>
+    </section>
+
+    <section class="card">
+      <div class="section-title">💰 টাকা ডিপোজিট করুন</div>
+      <div id="deposit-methods-info" class="info-box">লোড হচ্ছে...</div>
+      <div id="deposit-limit-hint" class="small-desc" style="margin-bottom:10px;"></div>
+      <form id="deposit-form">
+        <div class="form-group">
+          <label>পেমেন্ট মেথড</label>
+          <select id="dep-method" class="form-control" required>
+            <option value="bKash">bKash (বিকাশ)</option>
+            <option value="Nagad">Nagad (নগদ)</option>
+            <option value="Rocket">Rocket (রকেট)</option>
+            <option value="TON / USDT">TON / USDT</option>
+          </select>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label>যে নম্বর/ওয়ালেট থেকে পাঠিয়েছেন</label>
+            <input type="text" id="dep-sender" class="form-control" placeholder="017..." required>
+          </div>
+          <div class="form-group">
+            <label>TrxID (ট্রানজেকশন আইডি)</label>
+            <input type="text" id="dep-trx" class="form-control" placeholder="8A9X..." required>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>ডিপোজিট পরিমাণ (৳)</label>
+          <input type="number" id="dep-amount" class="form-control" step="any" required>
+        </div>
+        <button type="submit" id="dep-submit-btn" class="btn btn-success">ডিপোজিট রিকোয়েস্ট পাঠান</button>
+      </form>
+      <div id="my-deposits-list" style="margin-top:12px;"></div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">💸 টাকা উত্তোলন (Withdraw)</div>
+      <div id="withdraw-limit-hint" class="small-desc" style="margin-bottom:10px;"></div>
+      <form id="withdraw-form">
+        <div class="form-group">
+          <label>পেমেন্ট মেথড</label>
+          <select id="wd-method" class="form-control" required>
+            <option value="bKash">bKash (বিকাশ)</option>
+            <option value="Nagad">Nagad (নগদ)</option>
+            <option value="Rocket">Rocket (রকেট)</option>
+            <option value="TON / USDT">TON / USDT</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>নম্বর / ওয়ালেট অ্যাড্রেস</label>
+          <input type="text" id="wd-account" class="form-control" placeholder="017XXXXXXXX" required>
+        </div>
+        <div class="form-group">
+          <label>উত্তোলনের পরিমাণ (৳)</label>
+          <input type="number" id="wd-amount" class="form-control" step="any" required>
+        </div>
+        <button type="submit" id="wd-submit-btn" class="btn">উইথড্র রিকোয়েস্ট পাঠান</button>
+      </form>
+      <div id="my-withdrawals-list" style="margin-top:12px;"></div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">📜 লেনদেনের ইতিহাস</div>
+      <div id="history-container"></div>
+    </section>
+
+    <!-- অ্যাডমিন প্যানেল -->
+    <section class="card admin-card" id="admin-section" style="display:none;">
+      <div class="section-title">⚙️ অ্যাডমিন কন্ট্রোল প্যানেল</div>
+
+      <div id="admin-stats" class="stats-grid-4" style="margin-top:0; margin-bottom:14px;"></div>
+
+      <form id="admin-settings-form">
+        <div class="form-group">
+          <label>📢 উপরের নিউজ টিকার টেক্সট</label>
+          <input type="text" id="set-news-ticker" class="form-control" placeholder="টিকার নোটিশ লিখুন..." required>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label>মিনিমাম ডিপোজিট (৳)</label>
+            <input type="number" id="set-min-dep" step="any" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label>ম্যাক্স ডিপোজিট (৳)</label>
+            <input type="number" id="set-max-dep" step="any" class="form-control" required>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label>মিনিমাম উইথড্র (৳)</label>
+            <input type="number" id="set-min-wd" step="any" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label>ম্যাক্স উইথড্র (৳)</label>
+            <input type="number" id="set-max-wd" step="any" class="form-control" required>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label>প্রতি কাজ সর্বনিম্ন (৳)</label>
+            <input type="number" id="set-min-reward" step="any" class="form-control" required>
+          </div>
+          <div class="form-group">
+            <label>প্রতি কাজ সর্বোচ্চ (৳)</label>
+            <input type="number" id="set-max-reward" step="any" class="form-control" required>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>রেফার কমিশন (%)</label>
+          <input type="number" id="set-ref-comm" min="0" max="90" step="any" class="form-control" required>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label>bKash নম্বর</label>
+            <input type="text" id="set-bkash" class="form-control">
+          </div>
+          <div class="form-group">
+            <label>Nagad নম্বর</label>
+            <input type="text" id="set-nagad" class="form-control">
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label>Rocket নম্বর</label>
+            <input type="text" id="set-rocket" class="form-control">
+          </div>
+          <div class="form-group">
+            <label>TON / USDT</label>
+            <input type="text" id="set-ton" class="form-control">
+          </div>
+        </div>
+        <button type="submit" id="admin-save-btn" class="btn">সেটিংস সেভ করুন</button>
+      </form>
+
+      <div class="section-title" style="margin-top:18px;">ইউজার সার্চ ও ব্যালেন্স অ্যাডজাস্ট</div>
+      <form id="admin-user-search-form" class="stepper-row" style="margin-bottom:8px;">
+        <input type="text" id="admin-search-uid" class="form-control" placeholder="User ID লিখুন..." required>
+        <button type="submit" class="btn btn-sm" style="width:auto; white-space:nowrap;">খুঁজুন</button>
+      </form>
+      <div id="admin-user-result"></div>
+
+      <div class="section-title" style="margin-top:18px;">পেন্ডিং ডিপোজিট</div>
+      <div id="admin-deposits-list"></div>
+
+      <div class="section-title" style="margin-top:18px;">পেন্ডিং উইথড্র</div>
+      <div id="admin-withdrawals-list"></div>
+
+      <div class="section-title" style="margin-top:18px;">অফিশিয়াল/অ্যাডমিন টাস্ক প্রুফ রিভিউ</div>
+      <div id="admin-tasks-review-list"></div>
+
+      <div class="section-title" style="margin-top:18px;">সকল চলমান কাজ (মডারেশন)</div>
+      <div id="admin-all-tasks-list"></div>
+    </section>
+  </div>
+
+  <nav class="bottom-nav">
+    <a href="index.html" class="nav-item"><span class="nav-icon">🏠</span>হোম</a>
+    <a href="tasks.html" class="nav-item"><span class="nav-icon">💼</span>কাজ করুন</a>
+    <a href="create.html" class="nav-item"><span class="nav-icon">📢</span>কাজ দিন</a>
+    <a href="profile.html" class="nav-item active"><span class="nav-icon">👤</span>প্রোফাইল</a>
+  </nav>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

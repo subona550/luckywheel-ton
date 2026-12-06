@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>কাজ করুন - সোশাল ও ওয়েব টাস্ক</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-page="tasks">
+  <div id="toast" class="toast"></div>
+  <div id="confirm-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-title" id="confirm-title">নিশ্চিত করুন</div>
+      <div class="modal-text" id="confirm-message"></div>
+      <div class="two-col">
+        <button type="button" class="btn btn-outline btn-sm" id="confirm-cancel">বাতিল</button>
+        <button type="button" class="btn btn-danger btn-sm" id="confirm-ok">নিশ্চিত</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    <!-- নিউজ টিকার -->
+    <div class="news-ticker">
+      <span class="ticker-badge">📢 নোটিশ</span>
+      <div class="ticker-track">
+        <div class="ticker-text js-news-ticker">কাজ শুরু করার পর নির্দেশনা অনুযায়ী কমপক্ষে ২টি সঠিক প্রুফ জমা দিন।</div>
+      </div>
+    </div>
+
+    <header class="topbar">
+      <div class="topbar-title">💼 কাজ ও প্রুফ জমা</div>
+      <div class="balance-pill js-balance">৳ 0.00</div>
+    </header>
+
+    <!-- ট্যাব সুইচার: চলমান কাজ / আমার জমা দেওয়া কাজ -->
+    <div class="tab-switch">
+      <button type="button" class="tab-btn active" data-tab="available">🔥 চলমান কাজ</button>
+      <button type="button" class="tab-btn" data-tab="my-submissions">📋 আমার কাজের স্ট্যাটাস</button>
+    </div>
+
+    <div id="tab-available">
+      <div class="filter-scroll">
+        <button type="button" class="filter-btn" data-platform="all">সবগুলো</button>
+        <button type="button" class="filter-btn" data-platform="website">🌐 Website / Link</button>
+        <button type="button" class="filter-btn" data-platform="telegram">✈️ Telegram</button>
+        <button type="button" class="filter-btn" data-platform="youtube">▶️ YouTube</button>
+        <button type="button" class="filter-btn" data-platform="facebook">📘 Facebook</button>
+        <button type="button" class="filter-btn" data-platform="tiktok">🎵 TikTok</button>
+        <button type="button" class="filter-btn" data-platform="instagram">📸 Instagram</button>
+        <button type="button" class="filter-btn" data-platform="x">🐦 X</button>
+      </div>
+
+      <div id="tasks-container"></div>
+    </div>
+
+    <div id="tab-my-submissions" style="display:none;">
+      <div id="my-submissions-container"></div>
+    </div>
+  </div>
+
+  <nav class="bottom-nav">
+    <a href="index.html" class="nav-item"><span class="nav-icon">🏠</span>হোম</a>
+    <a href="tasks.html" class="nav-item active"><span class="nav-icon">💼</span>কাজ করুন</a>
+    <a href="create.html" class="nav-item"><span class="nav-icon">📢</span>কাজ দিন</a>
+    <a href="profile.html" class="nav-item"><span class="nav-icon">👤</span>প্রোফাইল</a>
+  </nav>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

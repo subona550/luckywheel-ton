@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>কাজ দিন - সোশাল ও ওয়েব টাস্ক</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-page="create">
+  <div id="toast" class="toast"></div>
+
+  <!-- প্রুফ স্ক্রিনশট জুম করে দেখার মোডাল -->
+  <div id="img-modal" class="img-modal" onclick="this.style.display='none'">
+    <img id="img-modal-src" src="" alt="Proof">
+  </div>
+
+  <!-- কাস্টম কনফার্মেশন মোডাল -->
+  <div id="confirm-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-title" id="confirm-title">নিশ্চিত করুন</div>
+      <div class="modal-text" id="confirm-message"></div>
+      <div class="two-col">
+        <button type="button" class="btn btn-outline btn-sm" id="confirm-cancel">বাতিল</button>
+        <button type="button" class="btn btn-danger btn-sm" id="confirm-ok">নিশ্চিত</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="container">
+    <!-- নিউজ টিকার -->
+    <div class="news-ticker">
+      <span class="ticker-badge">📢 নোটিশ</span>
+      <div class="ticker-track">
+        <div class="ticker-text js-news-ticker">এখানে সোশাল মিডিয়া বা যেকোনো ওয়েবসাইট ভিজিট ও ডিরেক্ট লিংকের কাজ দিতে পারবেন।</div>
+      </div>
+    </div>
+
+    <header class="topbar">
+      <div class="topbar-title">📢 নতুন কাজ দিন</div>
+      <div class="balance-pill js-balance">৳ 0.00</div>
+    </header>
+
+    <section class="card">
+      <form id="create-task-form">
+        <div class="form-group">
+          <label>প্ল্যাটফর্ম / কাজের ক্যাটাগরি</label>
+          <select id="task-platform" class="form-control" required>
+            <option value="website">🌐 Website Visit / Direct Link (যে কোনো ওয়েবসাইট/লিংক)</option>
+            <option value="telegram">✈️ Telegram (চ্যানেল/গ্রুপ/বট)</option>
+            <option value="youtube">▶️ YouTube (সাবস্ক্রাইব/লাইক/ওয়াচ)</option>
+            <option value="facebook">📘 Facebook (ফলো/লাইক/শেয়ার)</option>
+            <option value="tiktok">🎵 TikTok (ফলো/লাইক/ভিউ)</option>
+            <option value="instagram">📸 Instagram (ফলো/লাইক)</option>
+            <option value="x">🐦 X / Twitter (ফলো/রিপোস্ট)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>কাজের ধরন</label>
+          <select id="task-action" class="form-control" required>
+            <option value="Website Visit & Stay">Website Visit & Stay (ভিজিট ও পেজ স্ক্রল)</option>
+            <option value="Direct Link Click & View">Direct Link Click & View (ডিরেক্ট লিংক ভিজিট)</option>
+            <option value="Website Sign Up / Register">Website Sign Up / Register (রেজিস্ট্রেশন)</option>
+            <option value="Follow / Subscribe">Follow / Subscribe</option>
+            <option value="Channel / Group Join">Channel / Group Join</option>
+            <option value="Like & Comment">Like & Comment</option>
+            <option value="Video Watch / View">Video Watch / View</option>
+            <option value="Share / Post">Share / Post</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>কাজের টাইটেল ও নিয়মাবলি</label>
+          <input type="text" id="task-title" class="form-control" placeholder="যেমন: ওয়েবসাইটে ঢুকে ২ মিনিট ভিজিট করে শেষের কোড/স্ক্রিনশট দিন" required>
+        </div>
+
+        <div class="form-group">
+          <label>ওয়েবসাইট / ডিরেক্ট লিংক (যে কোনো বৈধ Direct URL)</label>
+          <input type="text" id="task-url" class="form-control" placeholder="https://example.com/... বা যেকোনো ডিরেক্ট লিংক" required>
+          <div class="small-desc" style="margin-top:4px;">সব ধরনের https:// বা http:// ওয়েবসাইট, অ্যাড লিংক, শর্টলিংক বা সোশাল ডিরেক্ট লিংক সাপোর্ট করে।</div>
+        </div>
+
+        <div class="form-group">
+          <label>প্রতি কাজের রেট (৳) <span id="reward-range-hint" class="hint-inline"></span></label>
+          <div class="stepper-row">
+            <button type="button" id="btn-reward-minus" class="stepper-btn">−</button>
+            <input type="number" id="task-reward" class="form-control" step="any" min="0.5" value="5" required>
+            <button type="button" id="btn-reward-plus" class="stepper-btn">+</button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="form-group">
+            <label>কতজন কাজ করবে?</label>
+            <input type="number" id="task-quantity" class="form-control" min="1" step="1" value="5" required>
+          </div>
+          <div class="form-group">
+            <label>সর্বনিম্ন প্রুফ (মিনিমাম ২)</label>
+            <input type="number" id="task-min-proofs" class="form-control" min="2" max="10" step="1" value="2" required>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>কী কী প্রুফ দিতে হবে? (নির্দেশনা)</label>
+          <textarea id="task-proof-note" class="form-control" rows="2" placeholder="যেমন: ১. ওয়েবসাইট ভিজিটের স্ক্রিনশট, ২. শেষের প্যারাগ্রাফের প্রথম শব্দ বা দ্বিতীয় স্ক্রিনশট" required></textarea>
+        </div>
+
+        <div class="cost-box">
+          <span>মোট খরচ হবে:</span>
+          <span id="total-cost" class="cost-value">৳ 25.00</span>
+        </div>
+
+        <button type="submit" id="create-task-submit" class="btn">🚀 কাজ পাবলিশ করুন</button>
+      </form>
+    </section>
+
+    <div class="section-title">আমার দেওয়া কাজ ও প্রুফ রিভিউ</div>
+    <div id="my-tasks-container"></div>
+  </div>
+
+  <nav class="bottom-nav">
+    <a href="index.html" class="nav-item"><span class="nav-icon">🏠</span>হোম</a>
+    <a href="tasks.html" class="nav-item"><span class="nav-icon">💼</span>কাজ করুন</a>
+    <a href="create.html" class="nav-item active"><span class="nav-icon">📢</span>কাজ দিন</a>
+    <a href="profile.html" class="nav-item"><span class="nav-icon">👤</span>প্রোফাইল</a>
+  </nav>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

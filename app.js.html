@@ -1,0 +1,1471 @@
+const tg = window.Telegram?.WebApp;
+
+const PLATFORM_NAMES = {
+  website: 'Website / Direct Link',
+  telegram: 'Telegram',
+  youtube: 'YouTube',
+  facebook: 'Facebook',
+  tiktok: 'TikTok',
+  instagram: 'Instagram',
+  x: 'X (Twitter)'
+};
+
+const DEFAULT_SETTINGS = {
+  newsTicker: 'স্বাগতম! নিয়ম মেনে সোশাল মিডিয়া ও ওয়েবসাইট ভিজিটের কাজ করুন, সঠিক প্রুফ দিন এবং দ্রুত পেমেন্ট পান।',
+  minDeposit: 50,
+  maxDeposit: 10000,
+  minWithdraw: 100,
+  maxWithdraw: 10000,
+  minTaskReward: 2,
+  maxTaskReward: 500,
+  referralCommission: 10,
+  bkashNumber: '01700000000',
+  nagadNumber: '01800000000',
+  rocketNumber: '01900000000',
+  tonWallet: 'UQ_YOUR_TON_WALLET'
+};
+
+const DEFAULT_TASKS = {
+  task_demo_web: {
+    id: 'task_demo_web',
+    creatorId: 'admin',
+    platform: 'website',
+    action: 'Website Visit & Stay',
+    title: 'ওয়েবসাইট ভিজিট করে ১ মিনিট থাকুন ও ২টি স্ক্রিনশট দিন',
+    url: 'https://www.wikipedia.org',
+    reward: 4,
+    quantity: 50,
+    approvedCount: 0,
+    minProofs: 2,
+    proofNote: '১. ওয়েবসাইটের হোমপেজের স্ক্রিনশট, ২. যেকোনো আর্টিকেল ভিজিটের স্ক্রিনশট দিন',
+    status: 'active',
+    createdAt: Date.now()
+  },
+  task_demo_1: {
+    id: 'task_demo_1',
+    creatorId: 'admin',
+    platform: 'telegram',
+    action: 'Channel Join',
+    title: 'টেলিগ্রাম অফিসিয়াল চ্যানেলে জয়েন করুন',
+    url: 'https://t.me/telegram',
+    reward: 5,
+    quantity: 50,
+    approvedCount: 0,
+    minProofs: 2,
+    proofNote: '১. চ্যানেলে জয়েনের স্ক্রিনশট দিন, ২. আপনার টেলিগ্রাম ইউজারনেম দিন',
+    status: 'active',
+    createdAt: Date.now() - 1000
+  },
+  task_demo_2: {
+    id: 'task_demo_2',
+    creatorId: 'admin',
+    platform: 'youtube',
+    action: 'Subscribe & Like',
+    title: 'YouTube চ্যানেল সাবস্ক্রাইব করে ভিডিও লাইক ও কমেন্ট করুন',
+    url: 'https://www.youtube.com',
+    reward: 8,
+    quantity: 50,
+    approvedCount: 0,
+    minProofs: 2,
+    proofNote: '১. সাবস্ক্রাইব ও লাইকের স্ক্রিনশট, ২. আপনার কমেন্টের স্ক্রিনশট দিন',
+    status: 'active',
+    createdAt: Date.now() - 2000
+  }
+};
+
+let currentUser = null;
+let appSettings = { ...DEFAULT_SETTINGS };
+const TASKS_MAP = {};
+let activeCompressions = 0;
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function money(n) {
+  return `৳ ${round2(n).toFixed(2)}`;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeUrl(raw) {
+  let url = String(raw || '').trim();
+  if (!url) return null;
+  if (/^(javascript|data|vbscript|file):/i.test(url)) return null;
+  if (!/^https?:\/\//i.test(url)) {
+    url = 'https://' + url;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed.href;
+  } catch (e) {
+    return null;
+  }
+}
+
+function statusPill(status) {
+  if (status === 'approved') return '<span class="status-pill status-approved">✅ অনুমোদিত</span>';
+  if (status === 'paid') return '<span class="status-pill status-approved">💸 পেইড</span>';
+  if (status === 'rejected') return '<span class="status-pill status-rejected">❌ বাতিল</span>';
+  return '<span class="status-pill status-pending">⏳ অপেক্ষমাণ</span>';
+}
+
+function haptic(type = 'light') {
+  try {
+    if (type === 'success' || type === 'error') tg?.HapticFeedback?.notificationOccurred(type);
+    else tg?.HapticFeedback?.impactOccurred(type);
+  } catch (e) {}
+}
+
+function showToast(msg, isError = false) {
+  haptic(isError ? 'error' : 'success');
+  const toast = document.getElementById('toast');
+  if (!toast) return alert(msg);
+  toast.textContent = msg;
+  toast.className = `toast ${isError ? 'toast-error' : 'toast-success'}`;
+  toast.style.display = 'block';
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { toast.style.display = 'none'; }, 3400);
+}
+
+function showConfirm(message, title = 'নিশ্চিত করুন') {
+  return new Promise(resolve => {
+    const modal = document.getElementById('confirm-modal');
+    if (!modal) return resolve(window.confirm(message));
+    document.getElementById('confirm-title').textContent = title;
+    document.getElementById('confirm-message').textContent = message;
+    modal.style.display = 'flex';
+
+    const okBtn = document.getElementById('confirm-ok');
+    const cancelBtn = document.getElementById('confirm-cancel');
+
+    const cleanup = result => {
+      modal.style.display = 'none';
+      okBtn.onclick = null;
+      cancelBtn.onclick = null;
+      resolve(result);
+    };
+
+    okBtn.onclick = () => cleanup(true);
+    cancelBtn.onclick = () => cleanup(false);
+  });
+}
+
+function updateBalanceUI() {
+  document.querySelectorAll('.js-balance').forEach(el => {
+    el.textContent = money(currentUser?.balance || 0);
+  });
+}
+
+function updateNewsTickerUI() {
+  const text = appSettings.newsTicker || DEFAULT_SETTINGS.newsTicker;
+  document.querySelectorAll('.js-news-ticker').forEach(el => {
+    el.textContent = text;
+  });
+}
+
+function openExternalLink(rawUrl) {
+  const safeUrl = normalizeUrl(rawUrl);
+  if (!safeUrl) {
+    showToast('এই কাজের লিংকটি সঠিক নয়!', true);
+    return;
+  }
+  if (tg) {
+    if (safeUrl.includes('t.me/')) tg.openTelegramLink(safeUrl);
+    else tg.openLink(safeUrl);
+  } else {
+    window.open(safeUrl, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function compressImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = e => {
+      const img = new Image();
+      img.onload = () => {
+        const maxW = 650;
+        let w = img.width;
+        let h = img.height;
+        if (w > maxW) {
+          h = Math.round((h * maxW) / w);
+          w = maxW;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.55));
+      };
+      img.onerror = () => reject(new Error('Invalid image'));
+      img.src = e.target.result;
+    };
+    reader.onerror = () => reject(new Error('File read error'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function getTelegramUser() {
+  if (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) {
+    return {
+      id: String(tg.initDataUnsafe.user.id),
+      name: [tg.initDataUnsafe.user.first_name, tg.initDataUnsafe.user.last_name].filter(Boolean).join(' ') || 'User',
+      username: tg.initDataUnsafe.user.username || 'telegram_user',
+      photo_url: tg.initDataUnsafe.user.photo_url || '',
+      startParam: tg.initDataUnsafe.start_param || ''
+    };
+  }
+  const urlRef = new URLSearchParams(window.location.search).get('startapp') || '';
+  let demoId = localStorage.getItem('demo_tg_uid');
+  if (!demoId) {
+    demoId = '100' + Math.floor(1000 + Math.random() * 9000);
+    localStorage.setItem('demo_tg_uid', demoId);
+  }
+  return {
+    id: demoId,
+    name: 'Test User',
+    username: 'test_user',
+    photo_url: '',
+    startParam: urlRef
+  };
+}
+
+async function addTx(uid, amount, note) {
+  const txRef = rtdb.ref(`transactions/${uid}`).push();
+  await txRef.set({
+    id: txRef.key,
+    amount: round2(amount),
+    note,
+    createdAt: Date.now()
+  });
+}
+
+async function loadSettings() {
+  const snap = await rtdb.ref('settings').once('value');
+  if (!snap.exists()) {
+    await rtdb.ref('settings').set(DEFAULT_SETTINGS);
+    appSettings = { ...DEFAULT_SETTINGS };
+  } else {
+    appSettings = { ...DEFAULT_SETTINGS, ...snap.val() };
+  }
+  updateNewsTickerUI();
+}
+
+async function seedDefaultTasksIfNeeded() {
+  const metaSnap = await rtdb.ref('meta/seeded').once('value');
+  if (!metaSnap.exists()) {
+    await rtdb.ref('tasks').set(DEFAULT_TASKS);
+    await rtdb.ref('meta/seeded').set(true);
+  }
+}
+
+async function initApp() {
+  try {
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      try { tg.setHeaderColor('secondary_bg_color'); } catch (e) {}
+
+      const page = document.body.dataset.page;
+      if (page !== 'home') {
+        tg.BackButton.show();
+        tg.BackButton.onClick(() => { window.location.href = 'index.html'; });
+      } else {
+        tg.BackButton.hide();
+      }
+    }
+
+    await loadSettings();
+    await seedDefaultTasksIfNeeded();
+
+    const tgUser = getTelegramUser();
+    const userRef = rtdb.ref(`users/${tgUser.id}`);
+    const snap = await userRef.once('value');
+
+    if (!snap.exists()) {
+      const newUser = {
+        id: tgUser.id,
+        name: tgUser.name,
+        username: tgUser.username,
+        photo_url: tgUser.photo_url,
+        balance: 0,
+        tasksDone: 0,
+        tasksCreated: 0,
+        referrals: 0,
+        commissionEarned: 0,
+        referredBy: null,
+        createdAt: Date.now()
+      };
+
+      if (tgUser.startParam && tgUser.startParam !== tgUser.id) {
+        const refSnap = await rtdb.ref(`users/${tgUser.startParam}`).once('value');
+        if (refSnap.exists()) {
+          newUser.referredBy = tgUser.startParam;
+          await rtdb.ref(`users/${tgUser.startParam}/referrals`).transaction(c => (c || 0) + 1);
+        }
+      }
+
+      await userRef.set(newUser);
+      currentUser = newUser;
+    } else {
+      currentUser = snap.val();
+      await userRef.update({
+        name: tgUser.name,
+        username: tgUser.username,
+        ...(tgUser.photo_url ? { photo_url: tgUser.photo_url } : {})
+      });
+    }
+
+    updateBalanceUI();
+
+    const page = document.body.dataset.page;
+    if (page === 'home') await initHomePage();
+    if (page === 'tasks') await initTasksPage();
+    if (page === 'create') await initCreatePage();
+    if (page === 'profile') await initProfilePage();
+  } catch (err) {
+    console.error(err);
+    showToast('ডেটা লোড করতে সমস্যা হয়েছে! ইন্টারনেট বা Firebase সেটিংস চেক করুন।', true);
+  }
+}
+
+// ==========================================
+// পেজ ১: হোম
+// ==========================================
+async function initHomePage() {
+  document.getElementById('user-name').textContent = currentUser.name;
+  document.getElementById('user-username').textContent = '@' + currentUser.username;
+  document.getElementById('stat-done').textContent = currentUser.tasksDone || 0;
+  document.getElementById('stat-created').textContent = currentUser.tasksCreated || 0;
+  document.getElementById('stat-commission').textContent = money(currentUser.commissionEarned || 0);
+
+  const avatarEl = document.getElementById('user-avatar');
+  if (currentUser.photo_url) {
+    avatarEl.innerHTML = `<img src="${escapeHtml(currentUser.photo_url)}" alt="avatar">`;
+  } else {
+    avatarEl.textContent = (currentUser.name || 'U').charAt(0).toUpperCase();
+  }
+
+  const tasksSnap = await rtdb.ref('tasks').once('value');
+  const allTasks = Object.values(tasksSnap.val() || {})
+    .filter(t => t.status === 'active' && (t.approvedCount || 0) < t.quantity)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  document.getElementById('stat-active').textContent = allTasks.length;
+
+  const listEl = document.getElementById('recent-tasks-list');
+  const topTasks = allTasks.slice(0, 4);
+  if (!topTasks.length) {
+    listEl.innerHTML = `<div class="empty-state">আপাতত কোনো চলমান কাজ নেই।</div>`;
+    return;
+  }
+
+  listEl.innerHTML = topTasks.map(t => `
+    <div class="task-card">
+      <div class="task-header">
+        <span class="badge badge-${escapeHtml(t.platform)}">${PLATFORM_NAMES[t.platform] || escapeHtml(t.platform)} • ${escapeHtml(t.action)}</span>
+        <span class="reward-tag">${money(t.reward)}</span>
+      </div>
+      <div class="task-title">${escapeHtml(t.title)}</div>
+      <div class="proof-req-tag">📎 প্রুফ লাগবে: মিনিমাম ${Math.max(2, t.minProofs || 2)}টি</div>
+      <a href="tasks.html?platform=${encodeURIComponent(t.platform)}" class="btn">কাজটি করতে যান →</a>
+    </div>
+  `).join('');
+}
+
+// ==========================================
+// পেজ ২: কাজ করুন, ওয়েবসাইট ভিজিট ও প্রুফ জমা
+// ==========================================
+async function initTasksPage() {
+  const params = new URLSearchParams(window.location.search);
+  let activePlatform = params.get('platform') || 'all';
+
+  // ট্যাব সুইচিং
+  const tabBtns = document.querySelectorAll('.tab-btn');
+  tabBtns.forEach(btn => {
+    btn.addEventListener('click', async () => {
+      haptic('light');
+      tabBtns.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const tab = btn.dataset.tab;
+      document.getElementById('tab-available').style.display = tab === 'available' ? 'block' : 'none';
+      document.getElementById('tab-my-submissions').style.display = tab === 'my-submissions' ? 'block' : 'none';
+      if (tab === 'my-submissions') await renderMySubmissions();
+    });
+  });
+
+  const filterBtns = document.querySelectorAll('.filter-btn');
+  filterBtns.forEach(btn => {
+    if (btn.dataset.platform === activePlatform) btn.classList.add('active');
+    btn.addEventListener('click', () => {
+      haptic('light');
+      filterBtns.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      activePlatform = btn.dataset.platform;
+      renderTasks(activePlatform);
+    });
+  });
+
+  await renderTasks(activePlatform);
+}
+
+async function renderTasks(platform = 'all') {
+  const container = document.getElementById('tasks-container');
+  container.innerHTML = `<div class="empty-state">কাজ লোড হচ্ছে...</div>`;
+
+  const [tasksSnap, mySubsSnap] = await Promise.all([
+    rtdb.ref('tasks').once('value'),
+    rtdb.ref(`userSubmissions/${currentUser.id}`).once('value')
+  ]);
+
+  const mySubsMap = mySubsSnap.val() || {};
+  let tasks = Object.values(tasksSnap.val() || {})
+    .filter(t => t.status === 'active' && (t.approvedCount || 0) < t.quantity)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  tasks.forEach(t => { TASKS_MAP[t.id] = t; });
+  if (platform !== 'all') tasks = tasks.filter(t => t.platform === platform);
+
+  if (!tasks.length) {
+    container.innerHTML = `<div class="empty-state">এই ক্যাটাগরিতে কোনো চলমান কাজ নেই।</div>`;
+    return;
+  }
+
+  container.innerHTML = tasks.map(t => {
+    const approved = t.approvedCount || 0;
+    const minProofs = Math.max(2, t.minProofs || 2);
+    const percent = Math.min(100, Math.round((approved / t.quantity) * 100));
+    const mySub = mySubsMap[t.id];
+    const isMine = t.creatorId === currentUser.id;
+
+    let actionArea = `<button type="button" class="btn" onclick="openWorkArea('${escapeHtml(t.id)}')">🚀 কাজ / লিংক ওপেন করুন (${money(t.reward)})</button>`;
+
+    if (isMine) {
+      actionArea = `<button type="button" class="btn" disabled>এটি আপনার নিজের দেওয়া কাজ</button>`;
+    } else if (mySub) {
+      if (mySub.status === 'pending') {
+        actionArea = `<button type="button" class="btn" disabled>⏳ আপনার প্রুফ রিভিউতে আছে</button>`;
+      } else if (mySub.status === 'approved') {
+        actionArea = `<button type="button" class="btn btn-success" disabled>✅ অনুমোদিত (${money(t.reward)} পেয়েছেন)</button>`;
+      } else if (mySub.status === 'rejected') {
+        actionArea = `
+          <div class="small-desc" style="color:var(--danger); margin-bottom:6px;">❌ আগের প্রুফ বাতিল হয়েছে। আবার সঠিক প্রুফ দিন:</div>
+          <button type="button" class="btn" onclick="openWorkArea('${escapeHtml(t.id)}')">🔄 পুনরায় কাজ ও প্রুফ দিন</button>
+        `;
+      }
+    }
+
+    return `
+      <div class="task-card">
+        <div class="task-header">
+          <span class="badge badge-${escapeHtml(t.platform)}">${PLATFORM_NAMES[t.platform] || escapeHtml(t.platform)} • ${escapeHtml(t.action)}</span>
+          <span class="reward-tag">${money(t.reward)}</span>
+        </div>
+        <div class="task-title">${escapeHtml(t.title)}</div>
+        <div class="small-desc" style="margin-bottom:6px;">📝 প্রুফ নির্দেশনা: ${escapeHtml(t.proofNote || '২টি স্ক্রিনশট/তথ্য দিন')}</div>
+        <div class="proof-req-tag">📎 মিনিমাম প্রুফ: ${minProofs}টি (বেশিও দিতে পারবেন)</div>
+        <div class="task-meta">
+          <span>সম্পন্ন: ${approved}/${t.quantity} জন</span>
+          <span>বাকি: ${t.quantity - approved} জন</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${percent}%"></div></div>
+        <div id="work-area-${escapeHtml(t.id)}">${actionArea}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+async function renderMySubmissions() {
+  const container = document.getElementById('my-submissions-container');
+  container.innerHTML = `<div class="empty-state">লোড হচ্ছে...</div>`;
+
+  const snap = await rtdb.ref(`userSubmissions/${currentUser.id}`).once('value');
+  const list = Object.values(snap.val() || {}).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+  if (!list.length) {
+    container.innerHTML = `<div class="empty-state">আপনি এখনো কোনো কাজের প্রুফ জমা দেননি।</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map(s => `
+    <div class="task-card">
+      <div class="task-header">
+        <span class="badge badge-${escapeHtml(s.platform || 'website')}">${PLATFORM_NAMES[s.platform] || escapeHtml(s.platform || 'Task')}</span>
+        ${statusPill(s.status)}
+      </div>
+      <div class="task-title">${escapeHtml(s.taskTitle || 'কাজ')}</div>
+      <div class="task-meta">
+        <span>রেট: <b style="color:var(--success)">${money(s.reward || 0)}</b></span>
+        <span>${s.updatedAt ? new Date(s.updatedAt).toLocaleString('bn-BD') : ''}</span>
+      </div>
+    </div>
+  `).join('');
+}
+
+window.openWorkArea = function(taskId) {
+  const task = TASKS_MAP[taskId];
+  if (!task) return;
+  const minProofs = Math.max(2, task.minProofs || 2);
+
+  haptic('medium');
+  openExternalLink(task.url);
+
+  const area = document.getElementById(`work-area-${taskId}`);
+  area.innerHTML = `
+    <div class="proof-box">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+        <span style="font-size:13px; font-weight:700;">কমপক্ষে ${minProofs}টি প্রুফ দিন:</span>
+        <button type="button" class="btn btn-outline btn-sm" style="width:auto;" onclick="reopenTaskLink('${escapeHtml(taskId)}')">🔗 লিংক পুনরায় খুলুন</button>
+      </div>
+      <div id="proof-list-${escapeHtml(taskId)}"></div>
+      <button type="button" class="btn btn-outline btn-sm" style="margin-bottom:10px;" onclick="addProofSlot('${escapeHtml(taskId)}')">
+        ➕ আরও প্রুফ যোগ করুন
+      </button>
+      <button type="button" class="btn btn-success" id="submit-proof-btn-${escapeHtml(taskId)}" onclick="submitTaskProof('${escapeHtml(taskId)}', ${minProofs})">
+        📤 সব প্রুফ জমা দিন
+      </button>
+    </div>
+  `;
+
+  for (let i = 0; i < minProofs; i++) {
+    addProofSlot(taskId);
+  }
+};
+
+window.reopenTaskLink = function(taskId) {
+  const task = TASKS_MAP[taskId];
+  if (task) openExternalLink(task.url);
+};
+
+window.addProofSlot = function(taskId) {
+  const list = document.getElementById(`proof-list-${taskId}`);
+  const idx = list.children.length + 1;
+  const div = document.createElement('div');
+  div.className = 'proof-item';
+  div.innerHTML = `
+    <div class="proof-item-header">
+      <span>প্রুফ #${idx}</span>
+      ${idx > 2 ? `<button type="button" style="border:none;background:none;color:var(--danger);font-weight:700;cursor:pointer;" onclick="this.closest('.proof-item').remove()">মুছুন</button>` : ''}
+    </div>
+    <input type="file" accept="image/*" class="form-control js-proof-file" style="padding:6px; margin-bottom:6px;" onchange="previewProofFile(this)">
+    <img class="proof-preview">
+    <input type="text" class="form-control js-proof-text" placeholder="প্রুফ তথ্য / ইউজারনেম / ভিজিট কোড লিখুন...">
+  `;
+  list.appendChild(div);
+};
+
+window.previewProofFile = async function(input) {
+  const img = input.nextElementSibling;
+  if (input.files && input.files[0]) {
+    activeCompressions++;
+    try {
+      const compressed = await compressImage(input.files[0]);
+      input.dataset.base64 = compressed;
+      img.src = compressed;
+      img.style.display = 'block';
+    } catch (e) {
+      input.value = '';
+      delete input.dataset.base64;
+      img.style.display = 'none';
+      showToast('ছবিটি প্রসেস করা যায়নি, অনুগ্রহ করে সঠিক ছবি দিন।', true);
+    } finally {
+      activeCompressions = Math.max(0, activeCompressions - 1);
+    }
+  }
+};
+
+window.submitTaskProof = async function(taskId, minProofs) {
+  if (activeCompressions > 0) {
+    showToast('ছবি প্রসেস হচ্ছে, ২ সেকেন্ড অপেক্ষা করে আবার চাপুন...', true);
+    return;
+  }
+
+  const task = TASKS_MAP[taskId];
+  if (!task) return;
+
+  const list = document.getElementById(`proof-list-${taskId}`);
+  const items = Array.from(list.querySelectorAll('.proof-item'));
+  const proofs = [];
+
+  for (const item of items) {
+    const fileInput = item.querySelector('.js-proof-file');
+    const textInput = item.querySelector('.js-proof-text');
+    const image = fileInput.dataset.base64 || '';
+    const text = textInput.value.trim();
+    if (image || text.length >= 2) {
+      proofs.push({ image, text });
+    }
+  }
+
+  if (proofs.length < minProofs) {
+    showToast(`কমপক্ষে ${minProofs}টি প্রুফ (স্ক্রিনশট বা তথ্য) পূরণ করতে হবে!`, true);
+    return;
+  }
+
+  const btn = document.getElementById(`submit-proof-btn-${taskId}`);
+  btn.disabled = true;
+  btn.textContent = 'প্রুফ জমা হচ্ছে...';
+
+  try {
+    // একই ইউজারের আগের রিজেক্টেড বা পেন্ডিং এন্ট্রি চেক
+    const existingSnap = await rtdb.ref(`submissions/${taskId}/${currentUser.id}`).once('value');
+    const existing = existingSnap.val();
+    if (existing && (existing.status === 'pending' || existing.status === 'approved')) {
+      showToast('আপনি ইতোমধ্যেই এই কাজের প্রুফ জমা দিয়েছেন!', true);
+      document.getElementById(`work-area-${taskId}`).innerHTML =
+        existing.status === 'approved'
+          ? `<button type="button" class="btn btn-success" disabled>✅ অনুমোদিত</button>`
+          : `<button type="button" class="btn" disabled>⏳ আপনার প্রুফ রিভিউতে আছে</button>`;
+      return;
+    }
+
+    const now = Date.now();
+    await Promise.all([
+      rtdb.ref(`submissions/${taskId}/${currentUser.id}`).set({
+        id: currentUser.id,
+        taskId,
+        workerId: currentUser.id,
+        workerName: currentUser.name,
+        proofs,
+        status: 'pending',
+        createdAt: now
+      }),
+      rtdb.ref(`userSubmissions/${currentUser.id}/${taskId}`).set({
+        taskId,
+        taskTitle: task.title,
+        platform: task.platform,
+        reward: task.reward,
+        status: 'pending',
+        updatedAt: now
+      })
+    ]);
+
+    showToast('আপনার প্রুফ সফলভাবে জমা হয়েছে! অনুমোদনের পর টাকা পাবেন।');
+    document.getElementById(`work-area-${taskId}`).innerHTML =
+      `<button type="button" class="btn" disabled>⏳ আপনার প্রুফ রিভিউতে আছে</button>`;
+  } catch (err) {
+    console.error(err);
+    btn.disabled = false;
+    btn.textContent = '📤 সব প্রুফ জমা দিন';
+    showToast('প্রুফ জমা দিতে সমস্যা হয়েছে, আবার চেষ্টা করুন।', true);
+  }
+};
+
+// ==========================================
+// পেজ ৩: কাজ দিন ও প্রুফ রিভিউ করুন
+// ==========================================
+async function initCreatePage() {
+  const rewardInput = document.getElementById('task-reward');
+  const qtyInput = document.getElementById('task-quantity');
+  const costDisplay = document.getElementById('total-cost');
+
+  rewardInput.min = appSettings.minTaskReward;
+  rewardInput.max = appSettings.maxTaskReward;
+  rewardInput.value = appSettings.minTaskReward;
+  document.getElementById('reward-range-hint').textContent =
+    `(সর্বনিম্ন ${money(appSettings.minTaskReward)} - সর্বোচ্চ ${money(appSettings.maxTaskReward)})`;
+
+  const updateCost = () => {
+    const r = parseFloat(rewardInput.value) || 0;
+    const q = parseInt(qtyInput.value, 10) || 0;
+    costDisplay.textContent = money(Math.max(0, r * q));
+  };
+
+  document.getElementById('btn-reward-minus').addEventListener('click', () => {
+    const val = round2((parseFloat(rewardInput.value) || appSettings.minTaskReward) - 1);
+    rewardInput.value = Math.max(appSettings.minTaskReward, val);
+    updateCost();
+  });
+
+  document.getElementById('btn-reward-plus').addEventListener('click', () => {
+    const val = round2((parseFloat(rewardInput.value) || appSettings.minTaskReward) + 1);
+    rewardInput.value = Math.min(appSettings.maxTaskReward, val);
+    updateCost();
+  });
+
+  rewardInput.addEventListener('input', updateCost);
+  qtyInput.addEventListener('input', updateCost);
+  updateCost();
+
+  document.getElementById('create-task-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const submitBtn = document.getElementById('create-task-submit');
+    if (submitBtn.disabled) return;
+
+    const reward = round2(parseFloat(rewardInput.value));
+    const quantity = parseInt(qtyInput.value, 10);
+    const minProofs = Math.max(2, parseInt(document.getElementById('task-min-proofs').value, 10) || 2);
+    const safeUrl = normalizeUrl(document.getElementById('task-url').value);
+
+    if (!Number.isFinite(reward) || reward < appSettings.minTaskReward || reward > appSettings.maxTaskReward) {
+      showToast(`প্রতি কাজের রেট ${money(appSettings.minTaskReward)} থেকে ${money(appSettings.maxTaskReward)}-এর মধ্যে হতে হবে`, true);
+      return;
+    }
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      showToast('কতজন কাজ করবে তা কমপক্ষে ১ হতে হবে', true);
+      return;
+    }
+    if (!safeUrl) {
+      showToast('সঠিক ওয়েবসাইট বা ডিরেক্ট লিংক দিন (যেমন: https://example.com)', true);
+      return;
+    }
+
+    const totalCost = round2(reward * quantity);
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'পাবলিশ হচ্ছে...';
+
+    try {
+      // নিরাপদ Transaction দিয়ে ব্যালেন্স কাটা
+      const txRes = await rtdb.ref(`users/${currentUser.id}/balance`).transaction(bal => {
+        const cur = round2(bal || 0);
+        if (cur < totalCost) return; // abort
+        return round2(cur - totalCost);
+      });
+
+      if (!txRes.committed) {
+        showToast(`পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ${money(totalCost)}। প্রোফাইল থেকে ডিপোজিট করুন।`, true);
+        return;
+      }
+
+      currentUser.balance = round2(txRes.snapshot.val());
+      await rtdb.ref(`users/${currentUser.id}/tasksCreated`).transaction(c => (c || 0) + 1);
+      currentUser.tasksCreated = (currentUser.tasksCreated || 0) + 1;
+
+      const newTaskRef = rtdb.ref('tasks').push();
+      const newTask = {
+        id: newTaskRef.key,
+        creatorId: currentUser.id,
+        platform: document.getElementById('task-platform').value,
+        action: document.getElementById('task-action').value,
+        title: document.getElementById('task-title').value.trim(),
+        url: safeUrl,
+        reward,
+        quantity,
+        approvedCount: 0,
+        minProofs,
+        proofNote: document.getElementById('task-proof-note').value.trim(),
+        status: 'active',
+        createdAt: Date.now()
+      };
+
+      await newTaskRef.set(newTask);
+      await addTx(currentUser.id, -totalCost, `কাজ পাবলিশ: ${newTask.platform.toUpperCase()} (${quantity} জন)`);
+
+      updateBalanceUI();
+      e.target.reset();
+      rewardInput.value = appSettings.minTaskReward;
+      updateCost();
+      showToast('আপনার কাজটি সফলভাবে পাবলিশ হয়েছে! 🚀');
+      await renderMyTasks();
+    } catch (err) {
+      console.error(err);
+      showToast('কাজ পাবলিশ করতে সমস্যা হয়েছে!', true);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = '🚀 কাজ পাবলিশ করুন';
+    }
+  });
+
+  await renderMyTasks();
+}
+
+async function renderMyTasks() {
+  const container = document.getElementById('my-tasks-container');
+  const tasksSnap = await rtdb.ref('tasks').once('value');
+  const myTasks = Object.values(tasksSnap.val() || {})
+    .filter(t => t.creatorId === currentUser.id)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  if (!myTasks.length) {
+    container.innerHTML = `<div class="empty-state">আপনি এখনো কোনো কাজ দেননি।</div>`;
+    return;
+  }
+
+  // শুধু নিজের কাজগুলোর সাবমিশন লোড করা
+  const subsSnaps = await Promise.all(myTasks.map(t => rtdb.ref(`submissions/${t.id}`).once('value')));
+
+  container.innerHTML = myTasks.map((t, i) => {
+    const subs = Object.values(subsSnaps[i].val() || {});
+    const pendingSubs = subs.filter(s => s.status === 'pending');
+    const approved = t.approvedCount || 0;
+    const percent = Math.min(100, Math.round((approved / t.quantity) * 100));
+
+    const pendingHtml = pendingSubs.map(s => `
+      <div class="review-card" id="sub-card-${escapeHtml(t.id)}-${escapeHtml(s.workerId)}">
+        <div style="font-size:13px; font-weight:700;">👤 ${escapeHtml(s.workerName)} (ID: ${escapeHtml(s.workerId)})</div>
+        <div class="proof-thumbs">
+          ${(s.proofs || []).map((p, idx) => `
+            <div style="font-size:12px;">
+              ${p.image && /^data:image\//.test(p.image) ? `<img src="${p.image}" class="proof-thumb" onclick="zoomProof(this.src)">` : ''}
+              ${p.text ? `<div><b>#${idx + 1}:</b> ${escapeHtml(p.text)}</div>` : ''}
+            </div>
+          `).join('')}
+        </div>
+        <div class="two-col">
+          <button type="button" class="btn btn-success btn-sm" onclick="approveProof('${escapeHtml(t.id)}', '${escapeHtml(s.workerId)}', this)">✅ অনুমোদন দিন</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="rejectProof('${escapeHtml(t.id)}', '${escapeHtml(s.workerId)}', this)">❌ বাতিল করুন</button>
+        </div>
+      </div>
+    `).join('');
+
+    return `
+      <div class="task-card">
+        <div class="task-header">
+          <span class="badge badge-${escapeHtml(t.platform)}">${PLATFORM_NAMES[t.platform] || escapeHtml(t.platform)}</span>
+          <span class="reward-tag">${money(t.reward)} / জন</span>
+        </div>
+        <div class="task-title">${escapeHtml(t.title)}</div>
+        <div class="task-meta">
+          <span>সম্পন্ন: ${approved}/${t.quantity}</span>
+          <span style="color:var(--warning);font-weight:700;">পেন্ডিং প্রুফ: ${pendingSubs.length}টি</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" style="width:${percent}%"></div></div>
+        ${pendingHtml}
+        <button type="button" class="btn btn-danger btn-sm" style="margin-top:10px;" onclick="deleteMyTask('${escapeHtml(t.id)}', this)">🗑️ কাজ বাতিল ও বাকি টাকা রিফান্ড</button>
+      </div>
+    `;
+  }).join('');
+}
+
+window.zoomProof = function(src) {
+  document.getElementById('img-modal-src').src = src;
+  document.getElementById('img-modal').style.display = 'flex';
+};
+
+window.approveProof = async function(taskId, workerId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    // ১. সাবমিশন Transaction (ডাবল অনুমোদন প্রতিরোধ)
+    const subRef = rtdb.ref(`submissions/${taskId}/${workerId}`);
+    const subTx = await subRef.transaction(cur => {
+      if (!cur || cur.status !== 'pending') return; // abort
+      return { ...cur, status: 'approved', reviewedAt: Date.now() };
+    });
+
+    if (!subTx.committed) {
+      showToast('এই প্রুফটি ইতোমধ্যেই রিভিউ করা হয়েছে।', true);
+      return;
+    }
+
+    // ২. টাস্ক approvedCount Transaction (কোটার বেশি অনুমোদন প্রতিরোধ)
+    let taskData = null;
+    const taskTx = await rtdb.ref(`tasks/${taskId}`).transaction(cur => {
+      if (!cur || (cur.approvedCount || 0) >= cur.quantity) return; // abort
+      const newApproved = (cur.approvedCount || 0) + 1;
+      taskData = { ...cur, approvedCount: newApproved };
+      return {
+        ...cur,
+        approvedCount: newApproved,
+        status: newApproved >= cur.quantity ? 'completed' : 'active'
+      };
+    });
+
+    if (!taskTx.committed || !taskData) {
+      // কোটা পূর্ণ হয়ে গেলে সাবমিশন রোলব্যাক
+      await subRef.update({ status: 'pending' });
+      showToast('এই কাজের কোটা পূর্ণ হয়ে গেছে!', true);
+      return;
+    }
+
+    await rtdb.ref(`userSubmissions/${workerId}/${taskId}`).update({
+      status: 'approved',
+      updatedAt: Date.now()
+    });
+
+    // ৩. কর্মীকে টাকা প্রদান
+    const workerSnap = await rtdb.ref(`users/${workerId}`).once('value');
+    const worker = workerSnap.val();
+    if (worker) {
+      await rtdb.ref(`users/${workerId}/balance`).transaction(b => round2((b || 0) + taskData.reward));
+      await rtdb.ref(`users/${workerId}/tasksDone`).transaction(c => (c || 0) + 1);
+      await addTx(workerId, taskData.reward, `কাজ অনুমোদিত: ${taskData.platform.toUpperCase()}`);
+
+      if (workerId === currentUser.id) {
+        currentUser.balance = round2((currentUser.balance || 0) + taskData.reward);
+        updateBalanceUI();
+      }
+
+      // ৪. রেফার কমিশন প্রদান
+      if (worker.referredBy && appSettings.referralCommission > 0) {
+        const commission = round2(taskData.reward * (appSettings.referralCommission / 100));
+        if (commission > 0) {
+          const refSnap = await rtdb.ref(`users/${worker.referredBy}`).once('value');
+          if (refSnap.exists()) {
+            await rtdb.ref(`users/${worker.referredBy}/balance`).transaction(b => round2((b || 0) + commission));
+            await rtdb.ref(`users/${worker.referredBy}/commissionEarned`).transaction(c => round2((c || 0) + commission));
+            await addTx(worker.referredBy, commission, `রেফার কমিশন (${appSettings.referralCommission}%): ${worker.name}`);
+          }
+        }
+      }
+    }
+
+    showToast('প্রুফ অনুমোদিত হয়েছে ও পেমেন্ট সম্পন্ন!');
+    if (document.body.dataset.page === 'create') await renderMyTasks();
+    if (document.body.dataset.page === 'profile') await renderAdminPanelData();
+  } catch (err) {
+    console.error(err);
+    showToast('অনুমোদন দিতে সমস্যা হয়েছে!', true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+window.rejectProof = async function(taskId, workerId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const subTx = await rtdb.ref(`submissions/${taskId}/${workerId}`).transaction(cur => {
+      if (!cur || cur.status !== 'pending') return;
+      return { ...cur, status: 'rejected', reviewedAt: Date.now() };
+    });
+
+    if (!subTx.committed) {
+      showToast('এই প্রুফটি ইতোমধ্যেই রিভিউ করা হয়েছে।', true);
+      return;
+    }
+
+    await rtdb.ref(`userSubmissions/${workerId}/${taskId}`).update({
+      status: 'rejected',
+      updatedAt: Date.now()
+    });
+
+    showToast('প্রুফটি বাতিল করা হয়েছে।');
+    if (document.body.dataset.page === 'create') await renderMyTasks();
+    if (document.body.dataset.page === 'profile') await renderAdminPanelData();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+window.deleteMyTask = async function(taskId, btn, isAdminModeration = false) {
+  const ok = await showConfirm('আপনি কি নিশ্চিতভাবে এই কাজটি বাতিল করতে চান? বাকি স্লটের টাকা রিফান্ড হবে।', 'কাজ বাতিল');
+  if (!ok) return;
+
+  if (btn) btn.disabled = true;
+  try {
+    let capturedTask = null;
+    const tx = await rtdb.ref(`tasks/${taskId}`).transaction(cur => {
+      if (!cur) return;
+      if (!isAdminModeration && cur.creatorId !== currentUser.id) return;
+      capturedTask = cur;
+      return null; // ডিলিট
+    });
+
+    if (!tx.committed || !capturedTask) {
+      showToast('কাজটি ইতোমধ্যেই ডিলিট হয়েছে বা পাওয়া যায়নি।', true);
+      return;
+    }
+
+    await rtdb.ref(`submissions/${taskId}`).remove();
+
+    const remaining = Math.max(0, capturedTask.quantity - (capturedTask.approvedCount || 0));
+    const refund = round2(remaining * capturedTask.reward);
+
+    if (refund > 0 && capturedTask.creatorId && capturedTask.creatorId !== 'admin') {
+      const balTx = await rtdb.ref(`users/${capturedTask.creatorId}/balance`).transaction(b => round2((b || 0) + refund));
+      await addTx(capturedTask.creatorId, refund, `কাজ বাতিল ও রিফান্ড (${remaining} স্লট)`);
+      if (capturedTask.creatorId === currentUser.id && balTx.committed) {
+        currentUser.balance = round2(balTx.snapshot.val());
+        updateBalanceUI();
+      }
+    }
+
+    showToast(`কাজ বাতিল হয়েছে! রিফান্ড: ${money(refund)}`);
+    if (document.body.dataset.page === 'create') await renderMyTasks();
+    if (document.body.dataset.page === 'profile') await renderAdminPanelData();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+// ==========================================
+// পেজ ৪: প্রোফাইল, ডিপোজিট, উইথড্র ও অ্যাডমিন
+// ==========================================
+async function initProfilePage() {
+  document.getElementById('profile-name').textContent = currentUser.name;
+  document.getElementById('profile-id').textContent = `ID: ${currentUser.id} • মোট রেফার: ${currentUser.referrals || 0} জন`;
+
+  const avatarEl = document.getElementById('profile-avatar');
+  if (currentUser.photo_url) {
+    avatarEl.innerHTML = `<img src="${escapeHtml(currentUser.photo_url)}" alt="avatar">`;
+  } else {
+    avatarEl.textContent = (currentUser.name || 'U').charAt(0).toUpperCase();
+  }
+
+  document.getElementById('commission-rate-badge').textContent = `${appSettings.referralCommission}% কমিশন`;
+  document.getElementById('commission-text').textContent = `${appSettings.referralCommission}%`;
+
+  const refInput = document.getElementById('referral-link');
+  refInput.value = `https://t.me/${BOT_USERNAME}?startapp=${currentUser.id}`;
+  document.getElementById('copy-ref-btn').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(refInput.value);
+      showToast('রেফার লিংক কপি হয়েছে!');
+    } catch (e) {
+      refInput.select();
+      document.execCommand('copy');
+      showToast('রেফার লিংক কপি হয়েছে!');
+    }
+  });
+
+  // ডিপোজিট তথ্য ও লিমিট
+  document.getElementById('deposit-methods-info').innerHTML = `
+    <b>Send Money করুন:</b><br>
+    📱 bKash: <b>${escapeHtml(appSettings.bkashNumber)}</b><br>
+    📱 Nagad: <b>${escapeHtml(appSettings.nagadNumber)}</b><br>
+    📱 Rocket: <b>${escapeHtml(appSettings.rocketNumber)}</b><br>
+    💎 TON/USDT: <b>${escapeHtml(appSettings.tonWallet)}</b>
+  `;
+  document.getElementById('deposit-limit-hint').textContent =
+    `লিমিট: সর্বনিম্ন ${money(appSettings.minDeposit)} - সর্বোচ্চ ${money(appSettings.maxDeposit)}`;
+  document.getElementById('dep-amount').min = appSettings.minDeposit;
+  document.getElementById('dep-amount').max = appSettings.maxDeposit;
+  document.getElementById('dep-amount').value = appSettings.minDeposit;
+
+  document.getElementById('deposit-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = document.getElementById('dep-submit-btn');
+    if (btn.disabled) return;
+
+    const amount = round2(parseFloat(document.getElementById('dep-amount').value));
+    const sender = document.getElementById('dep-sender').value.trim();
+    const trxId = document.getElementById('dep-trx').value.trim();
+    const method = document.getElementById('dep-method').value;
+
+    if (sender.length < 5 || trxId.length < 4) {
+      showToast('সঠিক প্রেরক নম্বর এবং TrxID দিন', true);
+      return;
+    }
+    if (!Number.isFinite(amount) || amount < appSettings.minDeposit || amount > appSettings.maxDeposit) {
+      showToast(`ডিপোজিট ${money(appSettings.minDeposit)} থেকে ${money(appSettings.maxDeposit)}-এর মধ্যে হতে হবে`, true);
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'পাঠানো হচ্ছে...';
+    try {
+      const depRef = rtdb.ref('deposits').push();
+      const depData = {
+        id: depRef.key,
+        userId: currentUser.id,
+        userName: currentUser.name,
+        method,
+        sender,
+        trxId,
+        amount,
+        status: 'pending',
+        createdAt: Date.now()
+      };
+      await Promise.all([
+        depRef.set(depData),
+        rtdb.ref(`userDeposits/${currentUser.id}/${depRef.key}`).set(depData)
+      ]);
+
+      e.target.reset();
+      document.getElementById('dep-amount').value = appSettings.minDeposit;
+      showToast('ডিপোজিট রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন যাচাই করে ব্যালেন্স যোগ করবে।');
+      await renderWalletLists();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'ডিপোজিট রিকোয়েস্ট পাঠান';
+    }
+  });
+
+  // উইথড্র ফর্ম ও লিমিট
+  document.getElementById('withdraw-limit-hint').textContent =
+    `লিমিট: সর্বনিম্ন ${money(appSettings.minWithdraw)} - সর্বোচ্চ ${money(appSettings.maxWithdraw)}`;
+  document.getElementById('wd-amount').min = appSettings.minWithdraw;
+  document.getElementById('wd-amount').max = appSettings.maxWithdraw;
+  document.getElementById('wd-amount').value = appSettings.minWithdraw;
+
+  document.getElementById('withdraw-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = document.getElementById('wd-submit-btn');
+    if (btn.disabled) return;
+
+    const amount = round2(parseFloat(document.getElementById('wd-amount').value));
+    const method = document.getElementById('wd-method').value;
+    const account = document.getElementById('wd-account').value.trim();
+
+    if (account.length < 5) {
+      showToast('সঠিক অ্যাকাউন্ট নম্বর বা ওয়ালেট দিন', true);
+      return;
+    }
+    if (!Number.isFinite(amount) || amount < appSettings.minWithdraw || amount > appSettings.maxWithdraw) {
+      showToast(`উইথড্র ${money(appSettings.minWithdraw)} থেকে ${money(appSettings.maxWithdraw)}-এর মধ্যে হতে হবে`, true);
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'প্রসেস হচ্ছে...';
+    try {
+      const txRes = await rtdb.ref(`users/${currentUser.id}/balance`).transaction(bal => {
+        const cur = round2(bal || 0);
+        if (cur < amount) return;
+        return round2(cur - amount);
+      });
+
+      if (!txRes.committed) {
+        showToast('পর্যাপ্ত ব্যালেন্স নেই!', true);
+        return;
+      }
+
+      currentUser.balance = round2(txRes.snapshot.val());
+      const wdRef = rtdb.ref('withdrawals').push();
+      const wdData = {
+        id: wdRef.key,
+        userId: currentUser.id,
+        userName: currentUser.name,
+        method,
+        account,
+        amount,
+        status: 'pending',
+        createdAt: Date.now()
+      };
+
+      await Promise.all([
+        wdRef.set(wdData),
+        rtdb.ref(`userWithdrawals/${currentUser.id}/${wdRef.key}`).set(wdData),
+        addTx(currentUser.id, -amount, `উইথড্র (${method}: ${account})`)
+      ]);
+
+      updateBalanceUI();
+      e.target.reset();
+      document.getElementById('wd-amount').value = appSettings.minWithdraw;
+      showToast('উইথড্র রিকোয়েস্ট সফলভাবে পাঠানো হয়েছে!');
+      await renderWalletLists();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'উইথড্র রিকোয়েস্ট পাঠান';
+    }
+  });
+
+  await renderWalletLists();
+
+  if (typeof ADMIN_IDS !== 'undefined' && ADMIN_IDS.includes(currentUser.id)) {
+    await initAdminPanel();
+  }
+}
+
+async function renderWalletLists() {
+  const [depSnap, wdSnap, txSnap] = await Promise.all([
+    rtdb.ref(`userDeposits/${currentUser.id}`).once('value'),
+    rtdb.ref(`userWithdrawals/${currentUser.id}`).once('value'),
+    rtdb.ref(`transactions/${currentUser.id}`).once('value')
+  ]);
+
+  const myDeps = Object.values(depSnap.val() || {})
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, 5);
+
+  document.getElementById('my-deposits-list').innerHTML = myDeps.map(d => `
+    <div class="history-item">
+      <span>${escapeHtml(d.method)} (${escapeHtml(d.trxId)})</span>
+      <span>${money(d.amount)} ${statusPill(d.status)}</span>
+    </div>
+  `).join('');
+
+  const myWds = Object.values(wdSnap.val() || {})
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, 5);
+
+  document.getElementById('my-withdrawals-list').innerHTML = myWds.map(w => `
+    <div class="history-item">
+      <span>${escapeHtml(w.method)} (${escapeHtml(w.account)})</span>
+      <span>${money(w.amount)} ${statusPill(w.status)}</span>
+    </div>
+  `).join('');
+
+  const txList = Object.values(txSnap.val() || {})
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+    .slice(0, 20);
+  const histEl = document.getElementById('history-container');
+  if (!txList.length) {
+    histEl.innerHTML = `<div class="empty-state">কোনো লেনদেন নেই।</div>`;
+  } else {
+    histEl.innerHTML = txList.map(tx => `
+      <div class="history-item">
+        <div>
+          <div style="font-weight:600">${escapeHtml(tx.note)}</div>
+          <div style="font-size:11px; color:var(--hint)">${new Date(tx.createdAt).toLocaleString('bn-BD')}</div>
+        </div>
+        <div style="font-weight:700; white-space:nowrap; color:${tx.amount >= 0 ? 'var(--success)' : 'var(--danger)'}">
+          ${tx.amount >= 0 ? '+' : ''}${money(tx.amount)}
+        </div>
+      </div>
+    `).join('');
+  }
+}
+
+// ==========================================
+// অ্যাডমিন প্যানেল
+// ==========================================
+async function initAdminPanel() {
+  document.getElementById('admin-section').style.display = 'block';
+
+  document.getElementById('set-news-ticker').value = appSettings.newsTicker || DEFAULT_SETTINGS.newsTicker;
+  document.getElementById('set-min-dep').value = appSettings.minDeposit;
+  document.getElementById('set-max-dep').value = appSettings.maxDeposit;
+  document.getElementById('set-min-wd').value = appSettings.minWithdraw;
+  document.getElementById('set-max-wd').value = appSettings.maxWithdraw;
+  document.getElementById('set-min-reward').value = appSettings.minTaskReward;
+  document.getElementById('set-max-reward').value = appSettings.maxTaskReward;
+  document.getElementById('set-ref-comm').value = appSettings.referralCommission;
+  document.getElementById('set-bkash').value = appSettings.bkashNumber;
+  document.getElementById('set-nagad').value = appSettings.nagadNumber;
+  document.getElementById('set-rocket').value = appSettings.rocketNumber;
+  document.getElementById('set-ton').value = appSettings.tonWallet;
+
+  document.getElementById('admin-settings-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const minDep = Number(document.getElementById('set-min-dep').value);
+    const maxDep = Number(document.getElementById('set-max-dep').value);
+    const minWd = Number(document.getElementById('set-min-wd').value);
+    const maxWd = Number(document.getElementById('set-max-wd').value);
+    const minRew = Number(document.getElementById('set-min-reward').value);
+    const maxRew = Number(document.getElementById('set-max-reward').value);
+
+    if (minDep > maxDep || minWd > maxWd || minRew > maxRew) {
+      showToast('মিনিমাম মান ম্যাক্সিমামের চেয়ে বড় হতে পারবে না!', true);
+      return;
+    }
+
+    const updated = {
+      newsTicker: document.getElementById('set-news-ticker').value.trim() || DEFAULT_SETTINGS.newsTicker,
+      minDeposit: minDep,
+      maxDeposit: maxDep,
+      minWithdraw: minWd,
+      maxWithdraw: maxWd,
+      minTaskReward: minRew,
+      maxTaskReward: maxRew,
+      referralCommission: Number(document.getElementById('set-ref-comm').value),
+      bkashNumber: document.getElementById('set-bkash').value.trim(),
+      nagadNumber: document.getElementById('set-nagad').value.trim(),
+      rocketNumber: document.getElementById('set-rocket').value.trim(),
+      tonWallet: document.getElementById('set-ton').value.trim()
+    };
+
+    const btn = document.getElementById('admin-save-btn');
+    btn.disabled = true;
+    try {
+      await rtdb.ref('settings').set(updated);
+      appSettings = updated;
+      updateNewsTickerUI();
+      showToast('নতুন নিউজ টিকার ও সেটিংস সেভ হয়েছে! পেজ রিলোড হচ্ছে...');
+      setTimeout(() => location.reload(), 900);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ইউজার সার্চ ফর্ম
+  document.getElementById('admin-user-search-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const uid = document.getElementById('admin-search-uid').value.trim();
+    const box = document.getElementById('admin-user-result');
+    box.innerHTML = `<div class="small-desc">খোঁজা হচ্ছে...</div>`;
+    const snap = await rtdb.ref(`users/${uid}`).once('value');
+    if (!snap.exists()) {
+      box.innerHTML = `<div class="small-desc" style="color:var(--danger);">এই ID-তে কোনো ইউজার পাওয়া যায়নি।</div>`;
+      return;
+    }
+    const u = snap.val();
+    box.innerHTML = `
+      <div class="review-card">
+        <div style="font-weight:700; font-size:13.5px;">${escapeHtml(u.name)} (@${escapeHtml(u.username)})</div>
+        <div class="small-desc">ব্যালেন্স: <b>${money(u.balance)}</b> | কাজ সম্পন্ন: ${u.tasksDone || 0} | রেফার: ${u.referrals || 0}</div>
+        <div class="stepper-row" style="margin-top:8px;">
+          <input type="number" id="admin-adj-amount" step="any" class="form-control" placeholder="টাকা (+ বা -)">
+          <button type="button" class="btn btn-sm" style="width:auto; white-space:nowrap;" onclick="adminAdjustBalance('${escapeHtml(u.id)}')">আপডেট</button>
+        </div>
+      </div>
+    `;
+  });
+
+  await renderAdminPanelData();
+}
+
+window.adminAdjustBalance = async function(uid) {
+  const amt = round2(parseFloat(document.getElementById('admin-adj-amount').value));
+  if (!Number.isFinite(amt) || amt === 0) {
+    showToast('সঠিক পরিমাণ লিখুন (যেমন 50 বা -20)', true);
+    return;
+  }
+  const tx = await rtdb.ref(`users/${uid}/balance`).transaction(b => Math.max(0, round2((b || 0) + amt)));
+  if (tx.committed) {
+    await addTx(uid, amt, `অ্যাডমিন অ্যাডজাস্টমেন্ট`);
+    if (uid === currentUser.id) {
+      currentUser.balance = round2(tx.snapshot.val());
+      updateBalanceUI();
+    }
+    showToast(`ব্যালেন্স আপডেট হয়েছে! নতুন ব্যালেন্স: ${money(tx.snapshot.val())}`);
+    document.getElementById('admin-user-search-form').dispatchEvent(new Event('submit'));
+  }
+};
+
+async function renderAdminPanelData() {
+  const [usersSnap, depSnap, wdSnap, tasksSnap] = await Promise.all([
+    rtdb.ref('users').once('value'),
+    rtdb.ref('deposits').once('value'),
+    rtdb.ref('withdrawals').once('value'),
+    rtdb.ref('tasks').once('value')
+  ]);
+
+  const totalUsers = usersSnap.numChildren();
+  const pendingDeps = Object.values(depSnap.val() || {}).filter(d => d.status === 'pending');
+  const pendingWds = Object.values(wdSnap.val() || {}).filter(w => w.status === 'pending');
+  const allTasks = Object.values(tasksSnap.val() || {}).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  document.getElementById('admin-stats').innerHTML = `
+    <div class="stat-box"><div class="stat-num">${totalUsers}</div><div class="stat-label">মোট ইউজার</div></div>
+    <div class="stat-box"><div class="stat-num">${allTasks.length}</div><div class="stat-label">মোট টাস্ক</div></div>
+    <div class="stat-box"><div class="stat-num">${pendingDeps.length}</div><div class="stat-label">পেন্ডিং ডিপোজিট</div></div>
+    <div class="stat-box"><div class="stat-num">${pendingWds.length}</div><div class="stat-label">পেন্ডিং উইথড্র</div></div>
+  `;
+
+  document.getElementById('admin-deposits-list').innerHTML = pendingDeps.length
+    ? pendingDeps.map(d => `
+        <div class="review-card">
+          <div style="font-size:13px;font-weight:700;">${escapeHtml(d.userName)} (ID: ${escapeHtml(d.userId)}) • ${money(d.amount)}</div>
+          <div class="small-desc">${escapeHtml(d.method)} | নম্বর: ${escapeHtml(d.sender)} | TrxID: ${escapeHtml(d.trxId)}</div>
+          <div class="two-col" style="margin-top:8px;">
+            <button type="button" class="btn btn-success btn-sm" onclick="adminDeposit('${escapeHtml(d.id)}', true, this)">✅ Approve</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="adminDeposit('${escapeHtml(d.id)}', false, this)">❌ Reject</button>
+          </div>
+        </div>
+      `).join('')
+    : `<div class="small-desc">কোনো পেন্ডিং ডিপোজিট নেই।</div>`;
+
+  document.getElementById('admin-withdrawals-list').innerHTML = pendingWds.length
+    ? pendingWds.map(w => `
+        <div class="review-card">
+          <div style="font-size:13px;font-weight:700;">${escapeHtml(w.userName)} (ID: ${escapeHtml(w.userId)}) • ${money(w.amount)}</div>
+          <div class="small-desc">${escapeHtml(w.method)} | অ্যাকাউন্ট: ${escapeHtml(w.account)}</div>
+          <div class="two-col" style="margin-top:8px;">
+            <button type="button" class="btn btn-success btn-sm" onclick="adminWithdraw('${escapeHtml(w.id)}', true, this)">✅ Paid</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="adminWithdraw('${escapeHtml(w.id)}', false, this)">❌ Reject</button>
+          </div>
+        </div>
+      `).join('')
+    : `<div class="small-desc">কোনো পেন্ডিং উইথড্র নেই।</div>`;
+
+  // অফিশিয়াল/অ্যাডমিন টাস্কের প্রুফ রিভিউ
+  const adminTasks = allTasks.filter(t => t.creatorId === 'admin');
+  const adminSubsSnaps = await Promise.all(adminTasks.map(t => rtdb.ref(`submissions/${t.id}`).once('value')));
+  let adminReviewHtml = '';
+  adminTasks.forEach((t, idx) => {
+    const subs = Object.values(adminSubsSnaps[idx].val() || {}).filter(s => s.status === 'pending');
+    subs.forEach(s => {
+      adminReviewHtml += `
+        <div class="review-card">
+          <div style="font-size:12px; color:var(--primary); font-weight:700;">${escapeHtml(t.title)} (${money(t.reward)})</div>
+          <div style="font-size:13px; font-weight:700; margin-top:4px;">👤 ${escapeHtml(s.workerName)} (ID: ${escapeHtml(s.workerId)})</div>
+          <div class="proof-thumbs">
+            ${(s.proofs || []).map((p, i) => `
+              <div style="font-size:12px;">
+                ${p.image && /^data:image\//.test(p.image) ? `<img src="${p.image}" class="proof-thumb" onclick="zoomProof(this.src)">` : ''}
+                ${p.text ? `<div><b>#${i + 1}:</b> ${escapeHtml(p.text)}</div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+          <div class="two-col">
+            <button type="button" class="btn btn-success btn-sm" onclick="approveProof('${escapeHtml(t.id)}', '${escapeHtml(s.workerId)}', this)">✅ অনুমোদন</button>
+            <button type="button" class="btn btn-danger btn-sm" onclick="rejectProof('${escapeHtml(t.id)}', '${escapeHtml(s.workerId)}', this)">❌ বাতিল</button>
+          </div>
+        </div>
+      `;
+    });
+  });
+  document.getElementById('admin-tasks-review-list').innerHTML =
+    adminReviewHtml || `<div class="small-desc">অ্যাডমিন টাস্কে কোনো পেন্ডিং প্রুফ নেই।</div>`;
+
+  // সব চলমান টাস্ক মডারেশন
+  document.getElementById('admin-all-tasks-list').innerHTML = allTasks.length
+    ? allTasks.slice(0, 15).map(t => `
+        <div class="review-card">
+          <div style="font-size:13px; font-weight:700;">[${escapeHtml(t.platform)}] ${escapeHtml(t.title)}</div>
+          <div class="small-desc">Creator: ${escapeHtml(t.creatorId)} | ${t.approvedCount || 0}/${t.quantity} | ${money(t.reward)}</div>
+          <button type="button" class="btn btn-danger btn-sm" style="margin-top:6px;" onclick="deleteMyTask('${escapeHtml(t.id)}', this, true)">🗑️ কাজ ডিলিট ও রিফান্ড</button>
+        </div>
+      `).join('')
+    : `<div class="small-desc">কোনো কাজ নেই।</div>`;
+}
+
+window.adminDeposit = async function(depId, approve, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    let capturedDep = null;
+    const tx = await rtdb.ref(`deposits/${depId}`).transaction(cur => {
+      if (!cur || cur.status !== 'pending') return;
+      capturedDep = cur;
+      return { ...cur, status: approve ? 'approved' : 'rejected', reviewedAt: Date.now() };
+    });
+
+    if (!tx.committed || !capturedDep) {
+      showToast('এই ডিপোজিটটি ইতোমধ্যেই প্রসেস করা হয়েছে।', true);
+      return;
+    }
+
+    await rtdb.ref(`userDeposits/${capturedDep.userId}/${depId}/status`).set(approve ? 'approved' : 'rejected');
+
+    if (approve) {
+      const balTx = await rtdb.ref(`users/${capturedDep.userId}/balance`).transaction(b => round2((b || 0) + capturedDep.amount));
+      await addTx(capturedDep.userId, capturedDep.amount, `ডিপোজিট অনুমোদিত (${capturedDep.method})`);
+      if (capturedDep.userId === currentUser.id && balTx.committed) {
+        currentUser.balance = round2(balTx.snapshot.val());
+        updateBalanceUI();
+      }
+    }
+
+    showToast(approve ? 'ডিপোজিট অনুমোদিত হয়েছে!' : 'ডিপোজিট বাতিল হয়েছে');
+    await Promise.all([renderAdminPanelData(), renderWalletLists()]);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+window.adminWithdraw = async function(wdId, approve, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    let capturedWd = null;
+    const tx = await rtdb.ref(`withdrawals/${wdId}`).transaction(cur => {
+      if (!cur || cur.status !== 'pending') return;
+      capturedWd = cur;
+      return { ...cur, status: approve ? 'paid' : 'rejected', reviewedAt: Date.now() };
+    });
+
+    if (!tx.committed || !capturedWd) {
+      showToast('এই উইথড্রটি ইতোমধ্যেই প্রসেস করা হয়েছে।', true);
+      return;
+    }
+
+    await rtdb.ref(`userWithdrawals/${capturedWd.userId}/${wdId}/status`).set(approve ? 'paid' : 'rejected');
+
+    if (!approve) {
+      const balTx = await rtdb.ref(`users/${capturedWd.userId}/balance`).transaction(b => round2((b || 0) + capturedWd.amount));
+      await addTx(capturedWd.userId, capturedWd.amount, `উইথড্র বাতিল ও রিফান্ড`);
+      if (capturedWd.userId === currentUser.id && balTx.committed) {
+        currentUser.balance = round2(balTx.snapshot.val());
+        updateBalanceUI();
+      }
+    }
+
+    showToast(approve ? 'উইথড্র Paid মার্ক করা হয়েছে!' : 'উইথড্র বাতিল ও রিফান্ড হয়েছে');
+    await Promise.all([renderAdminPanelData(), renderWalletLists()]);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+};
+
+document.addEventListener('DOMContentLoaded', initApp);
