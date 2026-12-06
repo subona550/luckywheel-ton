@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>হোম - সোশাল ও ওয়েব টাস্ক</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <script src="https://sad.adsgram.ai/js/sad.min.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body data-page="home">
   <div id="toast" class="toast"></div>
+
   <div id="confirm-modal" class="modal-backdrop">
     <div class="modal-card">
       <div class="modal-title" id="confirm-title">নিশ্চিত করুন</div>
@@ -22,13 +24,44 @@
     </div>
   </div>
 
+  <div id="prompt-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-title" id="prompt-title">তথ্য দিন</div>
+      <div class="modal-text" id="prompt-message"></div>
+      <input type="text" id="prompt-input" class="form-control" style="margin-bottom:14px;">
+      <div class="two-col">
+        <button type="button" class="btn btn-outline btn-sm" id="prompt-cancel">বাতিল</button>
+        <button type="button" class="btn btn-sm" id="prompt-ok">জমা দিন</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- বট Start ভেরিফিকেশন মোডাল -->
+  <div id="bot-verify-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-title">🤖 বট Start ভেরিফিকেশন</div>
+      <div class="modal-text">কাজ শুরু করতে ও পেমেন্ট পেতে আগে আমাদের অফিশিয়াল টেলিগ্রাম বটটি Start / Verify করুন।</div>
+      <button type="button" class="btn btn-success" style="margin-bottom:8px;" onclick="verifyViaWriteAccess()">✅ ১-ট্যাপে বট Verify করুন</button>
+      <button type="button" class="btn btn-outline btn-sm" style="margin-bottom:8px;" onclick="openBotChatStart()">🤖 বটে গিয়ে /start করুন</button>
+      <button type="button" class="btn btn-sm" style="margin-bottom:8px;" onclick="recheckBotStartedStatus(this)">🔄 স্ট্যাটাস চেক করুন</button>
+      <button type="button" class="btn btn-outline btn-sm" onclick="closeBotVerifyModal()">পরে করব</button>
+    </div>
+  </div>
+
   <div class="container">
-    <!-- নিউজ টিকার -->
     <div class="news-ticker">
       <span class="ticker-badge">📢 নোটিশ</span>
       <div class="ticker-track">
-        <div class="ticker-text js-news-ticker">স্বাগতম! নিয়ম মেনে সোশাল মিডিয়া ও ওয়েবসাইট ভিজিটের কাজ করুন, সঠিক প্রুফ দিন এবং দ্রুত পেমেন্ট পান।</div>
+        <div class="ticker-text js-news-ticker">স্বাগতম! নিয়ম মেনে সোশাল মিডিয়া ও ওয়েবসাইট ভিজিটের কাজ করুন।</div>
       </div>
+    </div>
+
+    <div id="bot-verify-banner" class="verify-banner" style="display:none;">
+      <div>
+        <div style="font-size:13px; font-weight:800;">⚠️ বট Start ভেরিফিকেশন বাকি</div>
+        <div style="font-size:11.5px; opacity:0.9;">কাজ ও আয় শুরু করতে বট Start করুন</div>
+      </div>
+      <button type="button" class="btn btn-sm" style="width:auto; background:#fff; color:#b91c1c;" onclick="openBotVerifyModal()">Verify করুন</button>
     </div>
 
     <header class="topbar">
@@ -64,6 +97,10 @@
         </div>
       </div>
     </section>
+
+    <section class="card ads-featured-card" id="home-ads-shortcut"></section>
+
+    <div id="support-channel-bar" class="two-col" style="display:none; margin-bottom:14px;"></div>
 
     <section class="card">
       <div class="section-title">কাজের ক্যাটাগরি</div>

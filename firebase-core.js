@@ -17,3 +17,6 @@ const BOT_USERNAME = "YourBotUsername";
 
 // আপনার নিজের টেলিগ্রাম User ID এখানে বসান (প্রোফাইল পেজে আপনার ID দেখাবে)
 const ADMIN_IDS = ["YOUR_TELEGRAM_ID"];
+
+// প্রোডাকশনে false রাখুন যাতে টেলিগ্রামের বাইরে কেউ ডামি অ্যাকাউন্ট তৈরি করতে না পারে
+const ALLOW_BROWSER_DEMO = false;
